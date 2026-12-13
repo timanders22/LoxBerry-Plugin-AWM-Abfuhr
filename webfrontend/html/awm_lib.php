@@ -44,6 +44,7 @@ define('AWM_SOFORT_ABSTAND', 60);
 
 /** C5: Mindestabstand der Jahres-Erneuerung von Hand (?renew=1) je Kalender. */
 define('AWM_RENEW_ABSTAND', 3600);
+define('AWM_ABRUF_ENDE_ABSTAND', 86400);
 
 /** Loxone rechnet in Sekunden seit dem 01.01.2009. */
 define('AWM_LOXEPOCHE', 1230768000);
@@ -1600,6 +1601,16 @@ function awm_fetchstand($cal = 1) {
 /** Kennung einer Kalenderadresse fuer den Abrufstand (C3) - eine Pruefsumme,
  *  nicht die Adresse selbst: fetch_N.json liegt im Zwischenspeicher unter
  *  /tmp, und die AWM-Adresse traegt Strasse und Hausnummer. */
+/** Liefert der Kalender in weniger als 30 Tagen keine Termine mehr (Warnung im letzten Zustand)? Dann wird die
+ *  Adresse taeglich abgerufen statt alle fetch_days Tage: viele Entsorger stellen das Folgejahr unter derselben
+ *  Adresse ein (AWM-Abfuhr #3, 13.12.2026). */
+function awm_kalender_endet_bald($cal = 1)
+{
+    $f = awm_tmpdir() . '/state_' . (int) $cal . '.json';
+    $d = is_file($f) ? json_decode((string) @file_get_contents($f), true) : null;
+    return is_array($d) && !empty($d['warnung']);
+}
+
 function awm_adresse_kennung($url)
 {
     return substr(hash('sha256', trim((string) $url)), 0, 16);
@@ -1668,6 +1679,13 @@ function awm_fetch($force = false, $cal = 1) {
      * sofort faellig - einmal: danach steht die neue Adresse im Stand, und
      * nach einem Fehlversuch gilt wieder die Wartezeit. Ein Stand ohne
      * Adresse (bis 1.4.14) gilt als passend. */
+    if (awm_kalender_endet_bald($cal)) {
+        $letzt = isset($stand0['versuch']) ? (int) $stand0['versuch'] : (int) $stand0['zeit'];
+        $maxage = min($maxage, AWM_ABRUF_ENDE_ABSTAND);
+        if ($faellig > $letzt + AWM_ABRUF_ENDE_ABSTAND) {
+            $faellig = $letzt + AWM_ABRUF_ENDE_ABSTAND;
+        }
+    }
     $kennung = awm_adresse_kennung($c['url']);
     $adresse_neu = isset($stand0['adresse']) && (string) $stand0['adresse'] !== $kennung;
     if (!$force && !$adresse_neu && is_file($f)) {
@@ -2456,8 +2474,9 @@ function awm_state($force = false, $cal = 1) {
         } else {
             $ke_text = awm_t_oder('MELDUNG.KALENDER_ENDET',
                     'Der Abfuhrkalender liefert in weniger als 30 Tagen keine Termine mehr. '
-                    . 'Die Jahres-Erneuerung laeuft automatisch; klappt sie nicht, muss ein '
-                    . 'frischer iCal-Link beim Entsorger geholt werden.');
+                    . 'Das Plugin ruft die Adresse bis dahin taeglich ab und versucht die Jahres-Erneuerung; '
+                    . 'erscheinen bis zum Ende keine neuen Termine, muss ein frischer iCal-Link beim Entsorger '
+                    . 'geholt werden.');
         }
         awm_notify(3, $ke_text, 'jahr' . $cal);
     }
@@ -6871,6 +6890,21 @@ function awm_aktion($aktion, $cal = 1, $quelle = 'http')
         }
         return awm_aktion_ergebnis(true, '', 200,
             'ACK;OK=1;BIS=' . ($bis === 'abholmorgen' ? 'Abholmorgen' : 'Mitternacht') . "\n");
+    }
+    if ($aktion === 'fetch') {
+        list($fok, $fquelle) = awm_fetch(true, $cal);
+        if ($fquelle === 'gebremst') {
+            $w = awm_sofortabruf_warte($cal);
+            return awm_aktion_ergebnis(false, 'GEBREMST (noch ' . $w . ' s)', 429,
+                'FETCH;OK=0;ERR=GEBREMST;WARTE=' . $w . "\n");
+        }
+        $st = awm_state(true, $cal);
+        foreach (array_keys(awm_cals()) as $n) {
+            awm_mqtt_publish(null, $n);
+        }
+        $ok = $fok && !empty($st['abruf_ok']);
+        return awm_aktion_ergebnis($ok, $ok ? '' : 'ABRUF_GESCHEITERT', 200,
+            'FETCH;OK=' . ($ok ? 1 : 0) . ';QUELLE=' . $fquelle . "\n");
     }
     if ($aktion === 'renew') {
         /* C5: hoechstens einmal je Stunde und Kalender. Bis 1.4.14 hatte ?renew=1 weder Tagesmerker noch

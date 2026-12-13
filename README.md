@@ -23,6 +23,12 @@ Der Name „AWM“ steht noch im Plugin-Ordner und in den Adressen
 Dateinamen. Sie gelten für jeden Entsorger gleich und bleiben, damit eingerichtete
 Anlagen weiterlaufen.
 
+## Neu in 1.4.47
+
+- **Täglicher Abruf vor dem Kalenderende.** Liefert ein Kalender in weniger als 30 Tagen keine Termine mehr, ruft das Plugin seine Adresse täglich ab statt nur alle „Abruf-Intervall“ Tage. Viele Entsorger stellen das Folgejahr unter derselben Adresse ein; bis 1.4.46 kam es dort erst bis zu 14 Tage später an, und bis dahin stand die Meldung „neuer Kalender nötig“ (Issue #3).
+- **Neuer Befehl „Kalender jetzt abrufen“** über MQTT (`<praefix>/befehl/abrufen`, für Kalender 2 bis 4 `<praefix>/befehl/<n>/abrufen`), wie der Knopf „Jetzt abrufen“. Höchstens ein Abruf je Minute und Kalender. Der Befehl `erneuern` bleibt, was er war: die Suche nach einem neuen Link fürs Folgejahr.
+- Gemeinsames Sprachmodul 1.5.1 (Beitrag von Liver64, AWM-Abfuhr PR #4): Ist das Plugin Sonos4Lox auf demselben LoxBerry installiert und sind dort Zonen eingerichtet, wird die Sonos-Zone (Sprachausgabe und weitere Ausgabeziele) aus einer Liste gewählt statt von Hand eingetippt. Ohne Sonos4Lox bleibt das Eingabefeld. Ein gespeicherter Zonenname, den Sonos4Lox nicht mehr kennt, bleibt erhalten und wählbar.
+
 ## Neu in 1.4.45
 
 - **An Nicht-Schultagen länger ruhen (Entscheidung des Hausherrn 25.11.2026):** Unter *Ruhezeiten* im Reiter *Einstellungen* steht neben „Nachts nicht sprechen“ der neue Haken „An Nicht-Schultagen länger ruhen“, ab Werk aus. Eingeschaltet endet die eigene Ruhezeit an Wochenenden, Feiertagen und in den Ferien erst zu der Uhrzeit, die im Plugin *Ferien und Feiertage* unter „Nachtruhe an Nicht-Schultagen bis“ steht (Thema `haus/ansage/nachtruhe_frei_bis`), sofern sie später liegt als „Ruhe bis“. Ob heute ein Nicht-Schultag ist, sagt dasselbe Plugin (`haus/kalender/heute/frei`); ohne es zählen Samstag und Sonntag. Das betrifft vor allem die zweite Ansage am Abholmorgen; die Erinnerung am Vorabend bleibt, wie sie ist. Der Broker wird dafür nur morgens zwischen „Ruhe bis“ und 12:00 gefragt, mit einer kurzen Sitzung. Der Schlüssel `ruhe.frei` reist mit „Einstellungen sichern“; eine ältere Sicherung ohne ihn lässt den Haken aus.
