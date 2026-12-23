@@ -23,6 +23,12 @@ Der Name „AWM“ steht noch im Plugin-Ordner und in den Adressen
 Dateinamen. Sie gelten für jeden Entsorger gleich und bleiben, damit eingerichtete
 Anlagen weiterlaufen.
 
+## Neu in 1.4.48
+
+- **Kalender löschen:** Im Reiter *Einstellungen* gibt es den Abschnitt „Kalender löschen“. Er entfernt einen Kalender mit Adresse oder Datei, Zuordnungsregeln und eigenen Terminen. Bisher ließ sich nur die Adresse leeren; ein hochgeladener Kalender blieb für immer stehen. Kalender dahinter rücken auf und bekommen eine neue Nummer; das Plugin nennt sie, damit Adressen und MQTT-Themen in Loxone angepasst werden können.
+- **Datei fürs Folgejahr auf Vorrat:** Beim Hochladen lässt sich wählen, ob die Datei die bisherige ersetzt oder zusätzlich abgelegt wird. Beide Dateien gelten dann nebeneinander, gleiche Termine zählen einmal, und die Warnung vor dem Kalenderende entfällt, sobald die Folgedatei weit genug reicht. Ist das laufende Jahr vorbei und kommt wieder eine Folgedatei, rückt die bisherige an ihre Stelle.
+- **Behoben – falsche Datei nach dem Verschieben:** Kalenderdateien hängen an der Nummer des Kalenders. Wurde die Adresse eines Kalenders davor geleert oder auf einem freien Platz davor eine Datei hochgeladen, zeigte ein hochgeladener Kalender die Termine eines anderen. Die Dateien ziehen jetzt mit um.
+
 ## Neu in 1.4.47
 
 - **Täglicher Abruf vor dem Kalenderende.** Liefert ein Kalender in weniger als 30 Tagen keine Termine mehr, ruft das Plugin seine Adresse täglich ab statt nur alle „Abruf-Intervall“ Tage. Viele Entsorger stellen das Folgejahr unter derselben Adresse ein; bis 1.4.46 kam es dort erst bis zu 14 Tage später an, und bis dahin stand die Meldung „neuer Kalender nötig“ (Issue #3).

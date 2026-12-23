@@ -484,11 +484,26 @@ if ($aw_post && isset($_POST['upload'])) {
         $aw_inhalt = (string) @file_get_contents($_FILES['icsdatei']['tmp_name']);
         $aw_inhalt = awm_utf8(awm_ics_entfalten($aw_inhalt));   // C1: erst entfalten
         $aw_grund = awm_ics_pruefen($aw_inhalt);
+        $aw_folge = isset($_POST['up_art']) && $_POST['up_art'] === 'folge';
+        $aw_new = awm_config(true);
+        $aw_alt_liste = array_values((array) $aw_new['cals']);
+        $aw_c = isset($aw_alt_liste[$aw_slot]) ? (array) $aw_alt_liste[$aw_slot] : array();
         if ($aw_grund !== '') {
             $aw_fehler[] = $aw_grund;
+        } elseif ($aw_folge && (empty($aw_c['hochgeladen']) || trim((string) (isset($aw_c['url']) ? $aw_c['url'] : '')) !== '')) {
+            $aw_fehler[] = awm_t('MELD.FOLGE_NUR_DATEI');
+        } elseif ($aw_folge) {
+            $aw_nr = aw_calnummer($aw_new, $aw_slot);
+            awm_folge_nachruecken($aw_nr);
+            if (awm_datei_schreiben(awm_folgedatei($aw_nr), $aw_inhalt)) {
+                awm_state(true, $aw_nr);
+                $aw_hinweise[] = sprintf(awm_t('MELD.FOLGE_OK'), substr_count($aw_inhalt, 'BEGIN:VEVENT'), $aw_nr);
+                awm_log('Kalender ' . $aw_nr . ': Folgedatei uebernommen, ' . strlen($aw_inhalt) . ' Bytes');
+            } else {
+                $aw_fehler[] = awm_t('MELD.UPLOAD_SCHREIB');
+            }
         } else {
-            $aw_new = awm_config(true);
-            $aw_liste = array_values((array) $aw_new['cals']);
+            $aw_liste = $aw_alt_liste;
             while (count($aw_liste) <= $aw_slot) { $aw_liste[] = array('name' => '', 'url' => ''); }
             $aw_liste[$aw_slot]['hochgeladen'] = 1;
             if (trim((string) (isset($aw_liste[$aw_slot]['name']) ? $aw_liste[$aw_slot]['name'] : '')) === '') {
@@ -496,6 +511,7 @@ if ($aw_post && isset($_POST['upload'])) {
             }
             $aw_new['cals'] = $aw_liste;
             if (aw_speichern($aw_new, $aw_fehler)) {
+                awm_kalenderdateien_umziehen(awm_kalender_karte($aw_alt_liste, $aw_liste));
                 $aw_nr = aw_calnummer($aw_new, $aw_slot);
                 if ($aw_nr > 0 && awm_datei_schreiben(awm_icsfile($aw_nr), $aw_inhalt)) {
                     @unlink(awm_tmpdir() . '/state_' . $aw_nr . '.json');
@@ -508,6 +524,47 @@ if ($aw_post && isset($_POST['upload'])) {
                     $aw_fehler[] = awm_t('MELD.UPLOAD_SCHREIB');
                 }
             }
+        }
+    }
+    $aw_tab = 'tab-settings';
+}
+
+/* ---------- Kalender loeschen, Folgedatei loeschen ---------- */
+if ($aw_post && isset($_POST['cal_loeschen'])) {
+    $aw_slot = isset($_POST['del_slot']) && is_string($_POST['del_slot']) && preg_match('/^[0-9]\z/', $_POST['del_slot'])
+        ? (int) $_POST['del_slot'] : -1;
+    $aw_new = awm_config(true);
+    $aw_vorher = $aw_new;
+    $aw_liste = array_values((array) $aw_new['cals']);
+    if (!isset($aw_liste[$aw_slot])) {
+        $aw_fehler[] = awm_t('MELD.DEL_KEINER');
+    } elseif (empty($_POST['del_ok'])) {
+        $aw_fehler[] = awm_t('MELD.DEL_HAKEN');
+    } elseif (isset($_POST['del_was']) && $_POST['del_was'] === 'folge') {
+        $aw_nr = aw_calnummer($aw_new, $aw_slot);
+        if ($aw_nr < 1 || !is_file(awm_folgedatei($aw_nr))) {
+            $aw_fehler[] = awm_t('MELD.DEL_KEINE_FOLGE');
+        } elseif (@unlink(awm_folgedatei($aw_nr))) {
+            awm_state(true, $aw_nr);
+            $aw_hinweise[] = sprintf(awm_t('MELD.DEL_FOLGE_OK'), $aw_nr);
+        } else {
+            $aw_fehler[] = awm_t('MELD.UPLOAD_SCHREIB');
+        }
+    } else {
+        $aw_name = trim((string) (isset($aw_liste[$aw_slot]['name']) ? $aw_liste[$aw_slot]['name'] : ''));
+        array_splice($aw_liste, $aw_slot, 1);
+        $aw_liste[] = array('name' => '', 'url' => '');
+        $aw_karte = awm_kalender_karte($aw_vorher['cals'], $aw_liste, $aw_slot);
+        $aw_new['cals'] = $aw_liste;
+        if (aw_speichern($aw_new, $aw_fehler)) {
+            if (!awm_kalenderdateien_umziehen($aw_karte)) { $aw_fehler[] = awm_t('MELD.UPLOAD_SCHREIB'); }
+            $aw_hinweise[] = sprintf(awm_t('MELD.DEL_OK'), $aw_slot + 1, $aw_name !== '' ? $aw_name : '-');
+            foreach ($aw_karte as $aw_a => $aw_n) {
+                if ($aw_n > 0 && $aw_n !== $aw_a) { $aw_hinweise[] = sprintf(awm_t('MELD.DEL_RUECKT'), $aw_a, $aw_n); }
+            }
+            awm_log('Kalender auf Platz ' . ($aw_slot + 1) . ' geloescht');
+            foreach (array_keys(awm_cals()) as $aw_n) { awm_state(true, $aw_n); }
+            aw_mqtt_folgen($aw_vorher, $aw_new, $aw_hinweise, $aw_fehler);
         }
     }
     $aw_tab = 'tab-settings';
@@ -893,6 +950,7 @@ if ($aw_post && isset($_POST['save']) && !isset($_POST['meld_test'])) {     // 1
         // nichts schreiben; die Meldungen stehen oben auf der Seite
     } elseif (aw_speichern($aw_new, $aw_fehler)) {
         $aw_saved = true;
+        awm_kalenderdateien_umziehen(awm_kalender_karte($aw_vorher['cals'], $aw_new['cals']));
         foreach ($aw_thinw as $aw_th) { $aw_hinweise[] = $aw_th['text']; }     // Welle Mehrfach-Ziele: erst nach dem Speichern
         foreach (array_keys(awm_cals()) as $aw_n) { awm_state(true, $aw_n); }
         aw_mqtt_folgen($aw_vorher, $aw_new, $aw_hinweise, $aw_fehler);    // M4: entfernte Kalender
@@ -1339,7 +1397,12 @@ if ($aw_frame) {
 <td><?= $aw_i + 1 ?></td>
 <td><input data-role="none" type="text" name="cal_name[]" value="<?= aw_e(aw_ew('save', 'cal_name.' . $aw_i, $aw_c['name'])) ?>"<?= aw_em('save', 'cal_name.' . $aw_i) ?> placeholder="<?= $aw_i === 0 ? aw_t('EINST.PH_NAME1') : aw_t('EINST.PH_NAME2') ?>"></td>
 <td><input data-role="none" type="text" name="cal_url[]" value="<?= aw_e(aw_ew('save', 'cal_url.' . $aw_i, $aw_c['url'])) ?>"<?= aw_em('save', 'cal_url.' . $aw_i) ?> placeholder="https://www.awm-muenchen.de/...&amp;section=ics&amp;...">
-<?php if (!empty($aw_c['hochgeladen'])) { ?><div class="sm-hilfe"><?= aw_t('EINST.IST_HOCHGELADEN') ?></div><?php } ?></td>
+<?php if (!empty($aw_c['hochgeladen'])) { ?><div class="sm-hilfe"><?= aw_t('EINST.IST_HOCHGELADEN') ?><?php
+    $aw_nr = aw_calnummer($aw_cfg, $aw_i);
+    if ($aw_nr > 0 && is_file(awm_folgedatei($aw_nr))) {
+        $aw_fe = awm_datei_ende(awm_folgedatei($aw_nr), $aw_nr);
+        echo ' ' . sprintf(aw_t('EINST.IST_FOLGE'), $aw_fe === '' || $aw_fe === '99991231' ? '-' : substr($aw_fe, 6, 2) . '.' . substr($aw_fe, 4, 2) . '.' . substr($aw_fe, 0, 4));
+    } ?></div><?php } ?></td>
 <td style="text-align:center;"><input data-role="none" type="checkbox" name="cal_ansage[<?= $aw_i ?>]" value="1" <?= aw_eh('save', 'cal_ansage.' . $aw_i, !empty($aw_c['ansage'])) ? 'checked' : '' ?>></td>
 <td><input data-role="none" type="text" name="cal_zonen[<?= $aw_i ?>]" value="<?= aw_e(aw_ew('save', 'cal_zonen.' . $aw_i, $aw_c['zonen'])) ?>"<?= aw_em('save', 'cal_zonen.' . $aw_i) ?> placeholder="<?= aw_t('EINST.PH_ZONEN') ?>"></td>
 </tr>
@@ -1627,6 +1690,11 @@ for ($aw_i = 0; $aw_i < $aw_tz; $aw_i++) {
       <option value="<?= $aw_i ?>"><?= ($aw_i + 1) . ($aw_nm !== '' ? ' - ' . aw_e($aw_nm) : '') ?></option>
       <?php } ?>
     </select></div>
+  <div class="sm-feld"><label><?= aw_t('EINST.L_UP_ART') ?></label>
+    <select data-role="none" name="up_art">
+      <option value="ersetzen"><?= aw_t('EINST.UP_ERSETZEN') ?></option>
+      <option value="folge"><?= aw_t('EINST.UP_FOLGE') ?></option>
+    </select></div>
   <div class="sm-feld"><label><?= aw_t('EINST.L_UP_DATEI') ?></label>
     <input data-role="none" type="file" name="icsdatei" accept=".ics,text/calendar"></div>
 </div>
@@ -1636,6 +1704,39 @@ for ($aw_i = 0; $aw_i < $aw_tz; $aw_i++) {
 <div class="sm-knopfreihe">
 <?php /* U9: Hochladen ueberschreibt Kalenderdatei und Konfiguration - orange. */ ?>
 <button data-role="none" class="sm-btn sm-b-aktion" type="submit"><?= aw_t('KNOPF.HOCHLADEN') ?></button>
+</div>
+</form>
+
+<h2><?= aw_t('EINST.H_LOESCHEN') ?></h2>
+<div class="sm-hinweis"><?= aw_t('EINST.H_LOESCHEN_TEXT') ?></div>
+<form action="index.php" method="post">
+<input data-role="none" type="hidden" name="cal_loeschen" value="1">
+<input data-role="none" type="hidden" name="activetab" value="tab-settings">
+<input data-role="none" type="hidden" name="formtoken" value="<?= aw_e($aw_ftok) ?>">
+<div class="sm-row">
+  <div class="sm-feld"><label><?= aw_t('EINST.L_DEL_SLOT') ?></label>
+    <select data-role="none" name="del_slot">
+      <option value=""><?= aw_t('EINST.DEL_WAEHLEN') ?></option>
+      <?php foreach (array_values((array) $aw_cfg['cals']) as $aw_i => $aw_c) {
+          $aw_nm = isset($aw_c['name']) ? trim((string) $aw_c['name']) : '';
+          if ($aw_nm === '' && !awm_cal_eingerichtet($aw_c) && empty($aw_c['termine']) && empty($aw_c['regeln'])) { continue; } ?>
+      <option value="<?= $aw_i ?>"><?= ($aw_i + 1) . ($aw_nm !== '' ? ' - ' . aw_e($aw_nm) : '') ?></option>
+      <?php } ?>
+    </select></div>
+  <div class="sm-feld"><label><?= aw_t('EINST.L_DEL_WAS') ?></label>
+    <select data-role="none" name="del_was">
+      <option value="kalender"><?= aw_t('EINST.DEL_KALENDER') ?></option>
+      <option value="folge"><?= aw_t('EINST.DEL_FOLGE') ?></option>
+    </select></div>
+</div>
+<label style="display:inline-flex;align-items:center;gap:6px;">
+    <input data-role="none" type="checkbox" name="del_ok" value="1"> <?= aw_t('EINST.L_DEL_OK') ?>
+</label>
+<div class="sm-legende">
+<span><i class="sm-punkt sm-b-aktion"></i> <?= aw_t('LEGENDE.AKTION') ?></span>
+</div>
+<div class="sm-knopfreihe">
+<button data-role="none" class="sm-btn sm-b-aktion" type="submit"><?= aw_t('KNOPF.LOESCHEN') ?></button>
 </div>
 </form>
 

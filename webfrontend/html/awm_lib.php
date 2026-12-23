@@ -1585,6 +1585,87 @@ function awm_icsfile($cal = 1) {
     return awm_datadir() . '/kalender_' . max(1, (int) $cal) . '.ics'; // persistent
 }
 
+/** Zweite Datei eines hochgeladenen Kalenders: das Folgejahr, das neben dem laufenden Jahr gilt. */
+function awm_folgedatei($cal = 1) {
+    return awm_datadir() . '/kalender_' . max(1, (int) $cal) . '_folge.ics';
+}
+
+/** Letzter Termin einer Kalenderdatei (Ymd), '99991231' = endlos, '' = keiner. */
+function awm_datei_ende($f, $cal = 1)
+{
+    $ende = '';
+    foreach (awm_series_datei($f, $cal) as $s) {
+        $e = awm_serie_ende($s);
+        if ($e > $ende) { $ende = $e; }
+    }
+    return $ende;
+}
+
+/** Ist der laufende Kalender zu Ende, tritt die Folgedatei an seine Stelle. Rueckgabe: true, wenn getauscht. */
+function awm_folge_nachruecken($cal)
+{
+    $f = awm_icsfile($cal);
+    $g = awm_folgedatei($cal);
+    if (!is_file($g) || (is_file($f) && awm_datei_ende($f, $cal) >= date('Ymd'))) {
+        return false;
+    }
+    return @rename($g, $f);
+}
+
+/**
+ * Alte -> neue Kalendernummer nach einer Aenderung der Liste, 0 = entfallen. Platz fuer Platz verglichen; $weg = der
+ * entfernte Platz (die folgenden ruecken auf), -1 = keiner.
+ */
+function awm_kalender_karte($alt, $neu, $weg = -1)
+{
+    $alt = array_values((array) $alt);
+    $neu = array_values((array) $neu);
+    $nummer = function ($liste, $platz) {
+        if (!isset($liste[$platz]) || !awm_cal_eingerichtet($liste[$platz])) { return 0; }
+        $n = 0;
+        for ($i = 0; $i <= $platz; $i++) { $n += awm_cal_eingerichtet($liste[$i]) ? 1 : 0; }
+        return $n;
+    };
+    $karte = array();
+    foreach (array_keys($alt) as $i) {
+        $a = $nummer($alt, $i);
+        if ($a > 0) {
+            $karte[$a] = $i === $weg ? 0 : $nummer($neu, $weg >= 0 && $i > $weg ? $i - 1 : $i);
+        }
+    }
+    return $karte;
+}
+
+/** Kalenderdateien, Abrufstand und Tagesmerker den Nummern nachziehen (awm_kalender_karte()). Rueckgabe: gelungen? */
+function awm_kalenderdateien_umziehen(array $karte)
+{
+    $bleibt = true;
+    foreach ($karte as $a => $n) { $bleibt = $bleibt && $a === $n; }
+    if ($bleibt) { return true; }
+    $ok = true;
+    $zug = array();
+    foreach (array(awm_datadir() => '/^(kalender)_(\d+)(\.ics|_folge\.ics)\z/',
+                   awm_tmpdir() => '/^(fetch|meldet2?|announced2?|ankunft|wartet|renew|renew_wartet|renew_hand)_(\d+)((?:_\d+)?(?:\.json)?)\z/')
+             as $ordner => $muster) {
+        foreach (@scandir($ordner) ?: array() as $f) {
+            if (!preg_match($muster, $f, $m) || !isset($karte[(int) $m[2]]) || $karte[(int) $m[2]] === (int) $m[2]) {
+                continue;
+            }
+            $n = $karte[(int) $m[2]];
+            if ($n === 0) {
+                $ok = @unlink($ordner . '/' . $f) && $ok;
+            } elseif (@rename($ordner . '/' . $f, $ordner . '/' . $f . '.umzug')) {
+                $zug[$ordner . '/' . $f . '.umzug'] = $ordner . '/' . $m[1] . '_' . $n . $m[3];
+            } else {
+                $ok = false;
+            }
+        }
+    }
+    foreach ($zug as $von => $nach) { $ok = @rename($von, $nach) && $ok; }
+    foreach (glob(awm_tmpdir() . '/state_*.json') ?: array() as $f) { @unlink($f); }
+    return $ok;
+}
+
 /** Merkdatei fuer den Zustand des letzten Abrufs (fuer AGE/FETCH). */
 function awm_fetchstand_datei($cal = 1) {
     return awm_tmpdir() . '/fetch_' . max(1, (int) $cal) . '.json';
@@ -2016,9 +2097,23 @@ function awm_ics_text($ev, $name)
     }, $m[1]));
 }
 
-/** Serien einlesen (inkl. Einzeltermine, z. B. "Achtung: ..."-Verschiebungen). */
+/** Termine eines Kalenders; bei einem hochgeladenen samt Folgedatei, gleiche Termine nur einmal. */
 function awm_series($cal = 1) {
-    $f = awm_icsfile($cal);
+    $serien = awm_series_datei(awm_icsfile($cal), $cal);
+    $c = awm_cal($cal);
+    if ($c === null || empty($c['hochgeladen']) || !is_file(awm_folgedatei($cal))) {
+        return $serien;
+    }
+    $da = array();
+    foreach ($serien as $s) { $da[$s['start'] . '|' . $s['summary'] . '|' . $s['rrule']] = 1; }
+    foreach (awm_series_datei(awm_folgedatei($cal), $cal) as $s) {
+        if (!isset($da[$s['start'] . '|' . $s['summary'] . '|' . $s['rrule']])) { $serien[] = $s; }
+    }
+    return $serien;
+}
+
+/** Serien einer Datei einlesen (inkl. Einzeltermine, z. B. "Achtung: ..."-Verschiebungen). */
+function awm_series_datei($f, $cal = 1) {
     if (!is_file($f)) {
         return array();
     }
@@ -2313,6 +2408,7 @@ function awm_state($force = false, $cal = 1) {
     $cal = max(1, (int) $cal);
     $cache = awm_tmpdir() . '/state_' . $cal . '.json';
     $icst = is_file(awm_icsfile($cal)) ? filemtime(awm_icsfile($cal)) : 0;
+    if (is_file(awm_folgedatei($cal))) { $icst = max($icst, filemtime(awm_folgedatei($cal))); }
     // Die Konfiguration gehoert in die Gueltigkeit des Zwischenspeichers.
     // Bis 1.3.8 blieb nach einer Aenderung von lookahead, den Stichwoertern
     // oder der Kalender-URL bis zu 600 Sekunden der alte Stand stehen - in
@@ -4905,7 +5001,7 @@ function awm_renew($cal = 1, &$wartet = null) {
 
     /* 1.4.31 (AW-1): Termine des laufenden Jahres bleiben, siehe awm_renew_wartet_bis(). Nichts
      * wird geschrieben; der taegliche Versuch aus awm_renew_check() holt die Uebernahme nach. */
-    $bis = awm_renew_wartet_bis(awm_series($cal), $ics, date('Ymd'));
+    $bis = awm_renew_wartet_bis(awm_series_datei(awm_icsfile($cal), $cal), $ics, date('Ymd'));
     if ($bis !== '') {
         $wartet = $bis;
         awm_log('Jahres-Erneuerung Kalender ' . $cal . ': neuer Kalender gefunden, die alte Datei hat noch '
