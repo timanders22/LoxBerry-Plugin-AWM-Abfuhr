@@ -106,6 +106,7 @@ if (empty($awm_cfg['mqtt_enabled'])) {
 
 foreach (awm_cals() as $n => $c) {
     awm_fetch(false, $n);
+    awm_gelb_abrufen($n);
     $st = awm_state(false, $n);
     /* Die Signatur entsteht aus DENSELBEN Werten, die auch verschickt
      * werden. Bis 1.3.8 stand hier eine eigene Zusammenstellung - und was

@@ -46,6 +46,12 @@ define('AWM_SOFORT_ABSTAND', 60);
 define('AWM_RENEW_ABSTAND', 3600);
 define('AWM_ABRUF_ENDE_ABSTAND', 86400);
 
+/** Naechster selbsttaetiger Versuch nach einer gescheiterten Jahres-Erneuerung. */
+define('AWM_RENEW_WIEDER', 21600);
+
+/** Kopfzeile der Kalenderdateien, die das Plugin selbst anlegt; dahinter die Kennung ihrer Quelle. */
+define('AWM_QUELLZEILE', 'X-ABFUHR-QUELLE:');
+
 /** Loxone rechnet in Sekunden seit dem 01.01.2009. */
 define('AWM_LOXEPOCHE', 1230768000);
 
@@ -77,6 +83,7 @@ define('AWM_HINWEIS_STANDARD', 'achtung, verschiebung, verschoben, feiertag, ers
 // Tonnenzuordnung und Wiederholungsregeln (ab 1.1.0). Liegt in einer eigenen
 // Datei, damit die Aenderung gegenueber 1.0.2 an einer Stelle nachlesbar ist.
 require_once __DIR__ . '/awm_regeln.php';
+require_once __DIR__ . '/awm_muenchen.php';
 /* Gemeinsame Sprachausgabe (Abschrift von Werkzeuge/gemeinsam/sprachausgabe.php, Nr. 36 b).
  * Seit 1.4.21 Stufe 2: Sprechen, Formular, Wertpruefung, Zeile im Reiter Test und
  * Testansage kommen aus dem Modul (Fassung 1.1.1; seit 1.4.27 Stamm 1.2.1 mit weiteren Ausgabezielen,
@@ -477,6 +484,15 @@ function awm_wert_pruefen($schluessel, $wert)
                 }
                 if (isset($c['zonen']) && !awm_ist_zonen($c['zonen'])) {
                     return awm_t_oder('PRUEF.G_CAL_ZONEN', 'Zonenangabe eines Kalenders ist unzulaessig');
+                }
+                foreach (array('ansage', 'hochgeladen', 'gelb') as $sk) {
+                    if (isset($c[$sk]) && !is_bool($c[$sk]) && !awm_ist_schalter($c[$sk])) {
+                        return sprintf(awm_t_oder('PRUEF.G_SCHALTER_K', '%s muss 0 oder 1 sein'), 'cals.' . $sk);
+                    }
+                }
+                if ((isset($c['gelb_adresse']) && (!is_string($c['gelb_adresse']) || !awm_text_zeichen_ok($c['gelb_adresse'])))
+                        || (isset($c['gelb_gebiet']) && !awm_ist_gelb_gebiet($c['gelb_gebiet']))) {
+                    return awm_t_oder('PRUEF.G_CAL_GELB', 'die Angaben zur Gelben Tonne eines Kalenders sind unzulaessig');
                 }
                 if (isset($c['regeln']) && !awm_ist_objektliste($c['regeln'], array('muster', 'tonne', 'art'))) {
                     return awm_t_oder('PRUEF.G_CAL_REGELN', 'die Zuordnungsregeln eines Kalenders sind unzulaessig');
@@ -909,6 +925,9 @@ function awm_cals_aus($cfg) {
             'hochgeladen' => $hoch ? 1 : 0,
             'ansage' => !empty($c['ansage']) || $n === 1 ? 1 : 0,
             'zonen' => trim((string) (isset($c['zonen']) ? $c['zonen'] : '')),
+            'gelb' => !empty($c['gelb']) ? 1 : 0,
+            'gelb_adresse' => trim((string) (isset($c['gelb_adresse']) ? $c['gelb_adresse'] : '')),
+            'gelb_gebiet' => (string) (isset($c['gelb_gebiet']) ? $c['gelb_gebiet'] : ''),
         );
         // Kalender 1 behaelt die Ansage, sofern nichts anderes eingestellt ist.
         if ($n === 1 && isset($c['ansage'])) {
@@ -1156,21 +1175,22 @@ function awm_http_grund($errno, $fehler, $status) {
  * aus bis zu zwanzig Weiterleitungen, curl ohne Zutun keiner. Damit koennte
  * eine Adresse - in der bei manchen Entsorgern ein Schluessel steht - je
  * nach vorhandenem php-curl unterschiedlich weit wandern. Beide folgen
- * jetzt hoechstens einer.
+ * jetzt hoechstens einer. Ein Formular folgt keiner: sein Inhalt ginge sonst an einen fremden Rechner.
  */
-function awm_http_get($url, $tmo = 20, &$grund = '', &$status = 0) {
+function awm_http_get($url, $tmo = 20, &$grund = '', &$status = 0, $formular = null) {
     $grund = '';
     $status = 0;
+    $rumpf_hin = $formular === null ? '' : http_build_query($formular, '', '&');
     if (function_exists('curl_init')) {
         $ch = curl_init($url);
         curl_setopt_array($ch, array(
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_FOLLOWLOCATION => $formular === null,
             CURLOPT_MAXREDIRS => 1,
             CURLOPT_TIMEOUT => $tmo,
             CURLOPT_CONNECTTIMEOUT => min(8, $tmo),
             CURLOPT_HTTPHEADER => awm_http_kopf(),
-        ));
+        ) + ($formular === null ? array() : array(CURLOPT_POST => true, CURLOPT_POSTFIELDS => $rumpf_hin)));
         $rumpf = curl_exec($ch);
         $errno = curl_errno($ch);
         $fehler = curl_error($ch);
@@ -1185,8 +1205,11 @@ function awm_http_get($url, $tmo = 20, &$grund = '', &$status = 0) {
     }
     $ctx = stream_context_create(array('http' => array(
         'timeout' => $tmo,
-        'header' => implode("\r\n", awm_http_kopf()),
-        'follow_location' => 1,
+        'header' => implode("\r\n", array_merge(awm_http_kopf(),
+            $formular === null ? array() : array('Content-Type: application/x-www-form-urlencoded'))),
+        'method' => $formular === null ? 'GET' : 'POST',
+        'content' => $rumpf_hin,
+        'follow_location' => $formular === null ? 1 : 0,
         'max_redirects' => 2,          // 1 Weiterleitung, wie oben
         'ignore_errors' => true,
     ), 'ssl' => array('verify_peer' => true)));
@@ -1590,9 +1613,27 @@ function awm_icsfile($cal = 1) {
     return awm_datadir() . '/kalender_' . max(1, (int) $cal) . '.ics'; // persistent
 }
 
-/** Zweite Datei eines hochgeladenen Kalenders: das Folgejahr, das neben dem laufenden Jahr gilt. */
+/** Zweite Datei eines Kalenders: das Folgejahr, das neben dem laufenden Jahr gilt - hochgeladen oder von der
+ *  Jahres-Erneuerung gefunden (dann mit der Kennung der Adresse, fuer die sie gilt). */
 function awm_folgedatei($cal = 1) {
     return awm_datadir() . '/kalender_' . max(1, (int) $cal) . '_folge.ics';
+}
+
+/** Kennung in der Quellzeile einer vom Plugin angelegten Kalenderdatei, '' = keine. */
+function awm_datei_quelle($f)
+{
+    $kopf = is_file($f) ? (string) @file_get_contents($f, false, null, 0, 400) : '';
+    return preg_match('/^' . AWM_QUELLZEILE . '([0-9a-f]{16})\s*$/m', $kopf, $m) ? $m[1] : '';
+}
+
+/** Gilt die Folgedatei fuer den Kalender, wie er eingetragen ist? */
+function awm_folge_gilt($cal = 1)
+{
+    $c = awm_cal($cal);
+    $f = awm_folgedatei($cal);
+    if ($c === null || !is_file($f)) { return false; }
+    $quelle = awm_datei_quelle($f);
+    return $quelle === '' ? $c['url'] === '' || $c['hochgeladen'] === 1 : $c['url'] !== '' && $quelle === awm_adresse_kennung($c['url']);
 }
 
 /** Letzter Termin einer Kalenderdatei (Ymd), '99991231' = endlos, '' = keiner. */
@@ -1611,7 +1652,7 @@ function awm_folge_nachruecken($cal)
 {
     $f = awm_icsfile($cal);
     $g = awm_folgedatei($cal);
-    if (!is_file($g) || (is_file($f) && awm_datei_ende($f, $cal) >= date('Ymd'))) {
+    if (!awm_folge_gilt($cal) || (is_file($f) && awm_datei_ende($f, $cal) >= date('Ymd'))) {
         return false;
     }
     return @rename($g, $f);
@@ -1649,8 +1690,8 @@ function awm_kalenderdateien_umziehen(array $karte)
     if ($bleibt) { return true; }
     $ok = true;
     $zug = array();
-    foreach (array(awm_datadir() => '/^(kalender)_(\d+)(\.ics|_folge\.ics)\z/',
-                   awm_tmpdir() => '/^(fetch|meldet2?|announced2?|ankunft|wartet|renew|renew_wartet|renew_hand)_(\d+)((?:_\d+)?(?:\.json)?)\z/')
+    foreach (array(awm_datadir() => '/^(kalender|gelb)_(\d+)(\.ics|_folge\.ics|_gelb\.ics|\.json)\z/',
+                   awm_tmpdir() => '/^(fetch|meldet2?|announced2?|ankunft|wartet|renew|renew_wartet|renew_hand|renew_stand)_(\d+)((?:_\d+)?(?:\.json)?)\z/')
              as $ordner => $muster) {
         foreach (@scandir($ordner) ?: array() as $f) {
             if (!preg_match($muster, $f, $m) || !isset($karte[(int) $m[2]]) || $karte[(int) $m[2]] === (int) $m[2]) {
@@ -2102,11 +2143,10 @@ function awm_ics_text($ev, $name)
     }, $m[1]));
 }
 
-/** Termine eines Kalenders; bei einem hochgeladenen samt Folgedatei, gleiche Termine nur einmal. */
+/** Termine eines Kalenders samt geltender Folgedatei, gleiche Termine nur einmal. */
 function awm_series($cal = 1) {
     $serien = awm_series_datei(awm_icsfile($cal), $cal);
-    $c = awm_cal($cal);
-    if ($c === null || empty($c['hochgeladen']) || !is_file(awm_folgedatei($cal))) {
+    if (!awm_folge_gilt($cal)) {
         return $serien;
     }
     $da = array();
@@ -2266,6 +2306,11 @@ function awm_eigene_termine($cal = 1) {
     return $out;
 }
 
+/** Termine, die nicht aus der Kalenderdatei kommen: eigene Sondertermine und die Gelbe Tonne Muenchen. */
+function awm_zusatz_termine($cal = 1) {
+    return array_merge(awm_eigene_termine($cal), awm_gelb_termine($cal));
+}
+
 /** Welche Tonnen werden am Datum (Ymd) abgeholt? */
 function awm_bins($serien, $ymd, $cal = 1) {
     // Die vier alten Schluessel bleiben an erster Stelle - daran haengen
@@ -2413,7 +2458,9 @@ function awm_state($force = false, $cal = 1) {
     $cal = max(1, (int) $cal);
     $cache = awm_tmpdir() . '/state_' . $cal . '.json';
     $icst = is_file(awm_icsfile($cal)) ? filemtime(awm_icsfile($cal)) : 0;
-    if (is_file(awm_folgedatei($cal))) { $icst = max($icst, filemtime(awm_folgedatei($cal))); }
+    foreach (array(awm_folgedatei($cal), awm_gelb_datei($cal)) as $f) {
+        if (is_file($f)) { $icst = max($icst, filemtime($f)); }
+    }
     // Die Konfiguration gehoert in die Gueltigkeit des Zwischenspeichers.
     // Bis 1.3.8 blieb nach einer Aenderung von lookahead, den Stichwoertern
     // oder der Kalender-URL bis zu 600 Sekunden der alte Stand stehen - in
@@ -2430,7 +2477,10 @@ function awm_state($force = false, $cal = 1) {
      * wenn noch eine alte kalender_N.ics daliegt. Bis 1.4.14 meldete
      * awm.php?cal=3 dann OK=1 und die Termine einer frueheren Einrichtung. */
     $eingerichtet = awm_cal($cal) !== null;
-    $serien = $eingerichtet ? array_merge(awm_series($cal), awm_eigene_termine($cal)) : array();
+    $haupt = $eingerichtet ? awm_series($cal) : array();
+    $serien = $eingerichtet ? array_merge($haupt, awm_eigene_termine($cal)) : array();
+    $ereignisse = count($serien);
+    if ($eingerichtet) { $serien = array_merge($serien, awm_gelb_termine($cal)); }
     $arten = array_keys(awm_tonnenarten());
     $leer_i = array();
     $leer_s = array();
@@ -2438,7 +2488,7 @@ function awm_state($force = false, $cal = 1) {
 
     $fstand = awm_fetchstand($cal);
     $st = array(
-        'ok' => $serien ? 1 : 0,
+        'ok' => $ereignisse ? 1 : 0,
         'cal' => $cal,
         'datum' => date('Ymd'),
         'heute' => awm_bins($serien, date('Ymd'), $cal),
@@ -2449,7 +2499,7 @@ function awm_state($force = false, $cal = 1) {
         'hinweis' => '',
         'warnung' => 0,
         'letzter' => '',
-        'ereignisse' => count($serien),
+        'ereignisse' => $ereignisse,
         'next' => array('tage' => -1, 'datum' => '', 'tonnen' => array()),
         'alter' => -1,
         'abruf_ok' => $eingerichtet ? (int) $fstand['ok'] : 0,
@@ -2510,9 +2560,10 @@ function awm_state($force = false, $cal = 1) {
      * Der letzte Termin wird jetzt aus awm_serie_ende() genommen, nicht mehr
      * aus UNTIL. Eine Serie mit COUNT und ohne UNTIL galt damit als
      * unendlich, auch wenn ihr letzter Termin gestern war - siehe die
-     * Erklaerung bei awm_serie_ende(). */
+     * Erklaerung bei awm_serie_ende(). Es zaehlt nur der Kalender selbst: eigene Termine und die Gelbe Tonne
+     * verdeckten sonst sein Ende. */
     $ende = '';
-    foreach ($serien as $s) {
+    foreach ($haupt ? $haupt : $serien as $s) {
         $e = awm_serie_ende($s);
         if ($e === '99991231') { $ende = '99991231'; break; }
         if ($e > $ende) { $ende = $e; }
@@ -2575,9 +2626,10 @@ function awm_state($force = false, $cal = 1) {
         } else {
             $ke_text = awm_t_oder('MELDUNG.KALENDER_ENDET',
                     'Der Abfuhrkalender liefert in weniger als 30 Tagen keine Termine mehr. '
-                    . 'Das Plugin ruft die Adresse bis dahin taeglich ab und versucht die Jahres-Erneuerung; '
-                    . 'erscheinen bis zum Ende keine neuen Termine, muss ein frischer iCal-Link beim Entsorger '
-                    . 'geholt werden.');
+                    . 'Das Plugin ruft die Adresse bis dahin taeglich ab; erscheinen bis zum Ende keine neuen '
+                    . 'Termine, muss ein frischer iCal-Link beim Entsorger geholt werden.');
+            $ke_c = awm_cal($cal);
+            $ke_text = trim($ke_text . ' ' . ($ke_c !== null ? awm_renew_hinweis($cal, $ke_c['url']) : ''));
         }
         awm_notify(3, $ke_text, 'jahr' . $cal);
     }
@@ -4585,19 +4637,22 @@ function awm_announce_check() {
  *                            Folgejahr aus. Reine Textarbeit, kein Netz,
  *                            deshalb von awm_selbstpruefung_erneuerung()
  *                            nachpruefbar.
- *   awm_renew_scrape_awm()   die Rueckfallebene fuer AWM (Website lesen).
+ *   awm_renew_formular_awm() der Weg fuer AWM (awm_muenchen.php): Formular
+ *                            der Abfuhrkalender-Seite ausfuellen. Der Link
+ *                            traegt eine Pruefsumme (cHash); mit einem nur
+ *                            hochgezaehlten Jahr antwortet AWM mit 404
+ *                            (gemessen 25.12.2026).
  *   awm_renew()              waehlt die Strategie und schreibt das
  *                            Ergebnis in die Konfiguration.
  *
- * MUENCHEN BLEIBT UNVERAENDERT.
  * ================================================================== */
 
 function awm_renew_strategien() {
     return array(
         array('muster' => 'awm-muenchen.de',
               'name' => 'AWM Muenchen',
-              'kand' => 'awm_renew_kand_awm',
-              'fallback' => 'awm_renew_scrape_awm'),
+              'kand' => '',
+              'fallback' => 'awm_renew_formular_awm'),
         array('muster' => 'abfall.io',
               'name' => 'Abfallplus / abfall.io',
               'kand' => 'awm_renew_kand_jahresfenster',
@@ -4644,41 +4699,22 @@ function awm_renew_strategie($url) {
  * aussieht, und der fremde Kalender haette den eigenen Link ueberschrieben.
  * Rueckgabe: ICS-Text oder ''.
  */
-function awm_renew_test($url) {
-    $grund = '';
-    $ics = awm_http_get($url, 25, $grund);
+function awm_renew_test($url, &$warum = '') {
+    $warum = 'KALENDER';
+    $ics = awm_http_get($url, 25, $grund, $status);
+    if ($ics === false && ($status === 0 || $status === 429 || $status >= 500)) { $warum = 'NETZ'; }
     if ($ics === false || strpos($ics, 'BEGIN:VCALENDAR') === false
         || substr_count($ics, 'BEGIN:VEVENT') < 1) {
         return '';
     }
-    // Mindestens ein Termin ab heute - sonst ist es ein alter Kalender.
-    $heute = date('Ymd');
-    if (preg_match_all('/^DTSTART([^:\r\n]*):([^\r\n]+)/mi', $ics, $mm)) {
-        foreach ($mm[2] as $nr => $roh) {
-            $d = awm_ics_datum($roh, awm_ics_tzid($mm[1][$nr]));     // C11
-            if ($d !== '' && $d >= $heute) {
-                return $ics;
-            }
-        }
-    }
-    return '';
+    $f = awm_tmpdir() . '/renew_probe_' . getmypid() . '.ics';
+    if (!awm_datei_schreiben($f, $ics, 0600)) { $warum = 'SCHREIBEN'; return ''; }
+    $ende = awm_datei_ende($f);
+    @unlink($f);
+    return $ende >= date('Ymd') ? $ics : '';
 }
 
 /* ---------------- Kandidaten je Entsorger ---------------- */
-
-/**
- * AWM Muenchen: das Jahr steht als eigener Parameter im Link
- *   ...tx_awmabfuhrkalender_abfuhrkalender[year]=2026...
- * (in der Regel URL-kodiert als %5Byear%5D bzw. year%5D=).
- */
-function awm_renew_kand_awm($url) {
-    if (!preg_match('/year%5D=(\d{4})|year\]=(\d{4})/i', $url, $my)) {
-        return array();
-    }
-    $year = (int) ($my[1] !== '' ? $my[1] : $my[2]);
-    $neu = preg_replace('/(year(?:%5D|\])=)' . $year . '/i', '${1}' . ($year + 1), $url);
-    return $neu === $url ? array() : array($neu);
-}
 
 /**
  * Abfallplus / abfall.io: das Jahr steckt als Zeitfenster im Link
@@ -4750,51 +4786,6 @@ function awm_renew_kand_jahreszahl($url) {
         }
     }
     return $out;
-}
-
-/* ---------------- Rueckfallebene AWM: Website lesen ---------------- */
-
-function awm_renew_scrape_awm($url, $cal = 1) {
-    if (!preg_match('/year%5D=(\d{4})|year\]=(\d{4})/i', $url, $my)) {
-        return array('', '');
-    }
-    $year = (int) ($my[1] !== '' ? $my[1] : $my[2]);
-    $newyear = $year + 1;
-    $base = preg_replace('/[?&]cHash=[0-9a-f]+/i', '', $url);
-    $base = preg_replace('/([?&])tx_awmabfuhrkalender_abfuhrkalender(?:%5B|\[)section(?:%5D|\])=ics&?/i', '$1', $base);
-    $base = preg_replace('/(year(?:%5D|\])=)' . $year . '/i', '${1}' . $newyear, $base);
-    $grund = '';
-    $html = awm_http_get($base, 25, $grund);
-    if ($html === false) {
-        awm_log('Jahres-Erneuerung: die AWM-Ergebnisseite antwortet nicht - ' . $grund);
-        return array('', '');
-    }
-    $html = html_entity_decode($html, ENT_QUOTES, 'UTF-8');
-    // Absolute Adressen
-    preg_match_all('#https?://www\.awm-muenchen\.de/[^"\'\s]*section(?:%5D|\])=ics[^"\'\s]*#i', $html, $mm);
-    $kandidaten = $mm[0];
-    // Und die relativen: TYPO3 schreibt Verweise auf die eigene Seite je
-    // nach Einstellung als "/entsorgen/..." statt mit vollem Namen.
-    if (preg_match_all('#(?:href=["\']|["\'\s])(/[^"\'\s]*section(?:%5D|\])=ics[^"\'\s]*)#i', $html, $mr)) {
-        foreach ($mr[1] as $rel) {
-            $kandidaten[] = 'https://www.awm-muenchen.de' . $rel;
-        }
-    }
-    if (!$kandidaten) {
-        return array('', '');
-    }
-    $kandidaten = array_values(array_unique($kandidaten));
-    foreach ($kandidaten as $cand) {
-        if (strpos($cand, (string) $newyear) === false) {
-            continue;
-        }
-        $ics = awm_renew_test($cand);
-        if ($ics !== '') {
-            awm_log('Jahres-Erneuerung: Link per Website-Scraping gefunden');
-            return array($cand, $ics);
-        }
-    }
-    return array('', '');
 }
 
 /* ---------------- Ablauf ---------------- */
@@ -4877,6 +4868,36 @@ function awm_renew_wartet_bis($serien, $ics, $heute)
     return $letzter;
 }
 
+/** Letzter Versuch der Jahres-Erneuerung: ok, zeit, grund (Schluessel RENEW_G_...), adresse (Kennung). */
+function awm_renew_stand($cal = 1)
+{
+    $d = json_decode((string) @file_get_contents(awm_tmpdir() . '/renew_stand_' . (int) $cal . '.json'), true);
+    return (is_array($d) ? $d : array()) + array('ok' => 0, 'zeit' => 0, 'grund' => '', 'adresse' => '');
+}
+
+function awm_renew_merken($cal, $url, $ok, $grund = '')
+{
+    awm_json_schreiben(awm_tmpdir() . '/renew_stand_' . (int) $cal . '.json',
+        array('ok' => $ok, 'zeit' => time(), 'grund' => $grund, 'adresse' => awm_adresse_kennung($url)));
+}
+
+/** Satz zur Jahres-Erneuerung fuer die Warnung zum Kalenderende, mit dem Grund des letzten Fehlschlags. */
+function awm_renew_hinweis($cal, $url)
+{
+    $cfg = awm_config();
+    if (empty($cfg['autorenew'])) { return awm_t('MELD.RENEW_AUS'); }
+    $s = awm_renew_stand($cal);
+    if ($s['grund'] === '' || $s['adresse'] !== awm_adresse_kennung($url)) { return awm_t('MELD.RENEW_AN'); }
+    return awm_t('MELD.RENEW_AN') . ' ' . sprintf(awm_t('MELD.RENEW_LETZTER'), date('d.m.Y H:i', $s['zeit']), awm_t('MELD.RENEW_G_' . $s['grund']));
+}
+
+/** Kalendertext mit der Kennung seiner Quelle. */
+function awm_ics_mit_quelle($ics, $url)
+{
+    return preg_replace('/BEGIN:VCALENDAR\r?\n/', "BEGIN:VCALENDAR\r\n" . AWM_QUELLZEILE . awm_adresse_kennung($url) . "\r\n",
+        awm_utf8(awm_ics_entfalten($ics)), 1);
+}
+
 function awm_renew($cal = 1, &$wartet = null) {
     $p = awm_paths();
     $c = awm_cal($cal);
@@ -4905,10 +4926,14 @@ function awm_renew($cal = 1, &$wartet = null) {
     }
     awm_log('Jahres-Erneuerung Kalender ' . $cal . ': Strategie "' . $s['name'] . '"');
 
+    awm_renew_merken($cal, $c['url'], 0);
     $neu = '';
     $ics = '';
-    foreach (call_user_func($s['kand'], $c['url']) as $kandidat) {
-        $t = awm_renew_test($kandidat);
+    $kandidaten = $s['kand'] !== '' ? call_user_func($s['kand'], $c['url']) : array();
+    $grund = $kandidaten ? 'KALENDER' : 'LINK';
+    foreach ($kandidaten as $kandidat) {
+        $t = awm_renew_test($kandidat, $warum);
+        if ($grund !== 'NETZ') { $grund = $warum; }
         if ($t !== '') {
             $neu = $kandidat;
             $ics = $t;
@@ -4917,31 +4942,47 @@ function awm_renew($cal = 1, &$wartet = null) {
         }
     }
     if ($neu === '' && $s['fallback'] !== '') {
-        list($neu, $ics) = call_user_func($s['fallback'], $c['url'], $cal);
+        list($neu, $ics, $grund) = call_user_func($s['fallback'], $c['url'], $cal);
     }
+    $alt_serien = awm_series_datei(awm_icsfile($cal), $cal);
     if ($neu === '' || $ics === '') {
-        awm_log('Jahres-Erneuerung: FEHLGESCHLAGEN - bitte neuen Kalender-Link beim Entsorger holen');
-        awm_notify(3, sprintf(awm_t_oder('MELDUNG.RENEW_FEHL',
-                    'Die automatische Jahres-Erneuerung des Abfuhrkalenders "%s" ist '
-                    . 'fehlgeschlagen. Bitte einen frischen iCal-Link beim Entsorger holen '
-                    . 'und in der Plugin-Oberflaeche eintragen.'),
-                    $c['name']), 'renew' . $cal);
+        awm_renew_merken($cal, $c['url'], 0, $grund);
+        $satz = awm_t('MELD.RENEW_G_' . $grund);
+        awm_log('Jahres-Erneuerung Kalender ' . $cal . ': FEHLGESCHLAGEN - ' . $satz);
+        /* Gemeldet wird erst, wenn es draengt: das neue Jahr steht oft erst kurz vor dem Jahreswechsel bereit. */
+        $ende = awm_datei_ende(awm_icsfile($cal), $cal);
+        $ruhig = (awm_folge_gilt($cal) && awm_datei_ende(awm_folgedatei($cal), $cal) > $ende && $ende >= date('Ymd', strtotime('-7 days')))
+            || ($grund === 'JAHR' && $ende > date('Ymd', strtotime('+10 days')));
+        if (!$ruhig) {
+            awm_notify(3, sprintf(awm_t_oder('MELDUNG.RENEW_FEHL',
+                    'Die automatische Jahres-Erneuerung des Abfuhrkalenders "%s" ist fehlgeschlagen: %s'),
+                    $c['name'], $satz) . (empty(awm_config()['autorenew']) ? '' : ' ' . awm_t('MELDUNG.RENEW_WEITER')), 'renew' . $cal);
+        }
         return false;
     }
 
-    /* 1.4.31 (AW-1): Termine des laufenden Jahres bleiben, siehe awm_renew_wartet_bis(). Nichts
-     * wird geschrieben; der taegliche Versuch aus awm_renew_check() holt die Uebernahme nach. */
-    $bis = awm_renew_wartet_bis(awm_series_datei(awm_icsfile($cal), $cal), $ics, date('Ymd'));
+    /* Termine des laufenden Jahres bleiben, siehe awm_renew_wartet_bis(). Das Folgejahr liegt so lange als
+     * Folgedatei daneben und zaehlt schon mit; den Link stellt awm_renew_check() nach dem letzten Termin um. */
+    $bis = awm_renew_wartet_bis($alt_serien, $ics, date('Ymd'));
     if ($bis !== '') {
+        $eigene = awm_folge_gilt($cal) && awm_datei_quelle(awm_folgedatei($cal)) === ''      // vom Anwender hochgeladen
+            && awm_datei_ende(awm_folgedatei($cal), $cal) > $bis;
+        if (!$eigene && !awm_datei_schreiben(awm_folgedatei($cal), awm_ics_mit_quelle($ics, $c['url']))) {
+            awm_renew_merken($cal, $c['url'], 0, 'SCHREIBEN');
+            awm_log('Jahres-Erneuerung Kalender ' . $cal . ': neuer Kalender gefunden, liess sich aber NICHT speichern.');
+            return false;
+        }
+        @unlink(awm_tmpdir() . '/state_' . (int) $cal . '.json');
+        awm_renew_merken($cal, $c['url'], 1);
         $wartet = $bis;
-        awm_log('Jahres-Erneuerung Kalender ' . $cal . ': neuer Kalender gefunden, die alte Datei hat noch '
-              . 'Termine bis ' . $bis . ' - wird erst danach uebernommen.');
+        awm_log('Jahres-Erneuerung Kalender ' . $cal . ': Folgejahr gefunden und eingetragen; der Link wird nach dem '
+              . 'letzten Termin ' . $bis . ' umgestellt.');
         $merker = awm_tmpdir() . '/renew_wartet_' . (int) $cal . '_' . $bis;
         if (!is_file($merker)) {
             @file_put_contents($merker, '1');
             awm_notify(6, sprintf(awm_t_oder('MELDUNG.RENEW_WARTET',
-                        'Der Folgejahr-Kalender fuer "%s" ist gefunden. Die Termine des laufenden Jahres bleiben '
-                        . 'gueltig; umgestellt wird nach dem letzten Termin am %s.'),
+                        'Der Folgejahr-Kalender fuer "%s" ist gefunden, seine Termine gelten schon. Der Link wird nach '
+                        . 'dem letzten Termin des laufenden Jahres am %s umgestellt.'),
                         $c['name'], substr($bis, 6, 2) . '.' . substr($bis, 4, 2) . '.' . substr($bis, 0, 4)),
                         'renewwarte' . $cal);
         }
@@ -4986,6 +5027,12 @@ function awm_renew($cal = 1, &$wartet = null) {
         return false;
     }
     $raw['cals'][$idx]['url'] = $neu;
+    if (!awm_datei_schreiben(awm_icsfile($cal), awm_utf8(awm_ics_entfalten($ics)))) {
+        awm_renew_merken($cal, $c['url'], 0, 'SCHREIBEN');
+        awm_log('Jahres-Erneuerung Kalender ' . $cal . ': neuer Kalender gefunden, liess sich aber NICHT speichern - alter Link bleibt gueltig');
+        awm_sperre_frei($sperre);
+        return false;
+    }
     // Erst die Konfiguration, dann die Sicherung - und nur, wenn das
     // Schreiben wirklich geklappt hat.
     /* 0600 wie jede andere Schreibstelle der Konfiguration (aw_speichern()
@@ -4995,6 +5042,7 @@ function awm_renew($cal = 1, &$wartet = null) {
      * war die Datei fuer jeden Benutzer lesbar (in WSL gemessen,
      * Pruefung-AWM-Abfuhr-1.4.13, Fall N6). */
     if (!awm_json_schreiben($p['config'], $raw, 0600, true)) {
+        awm_renew_merken($cal, $c['url'], 0, 'SCHREIBEN');
         awm_log('Jahres-Erneuerung: neuer Link gefunden, liess sich aber NICHT speichern - alter Link bleibt gueltig');
         awm_sperre_frei($sperre);
         return false;
@@ -5002,7 +5050,8 @@ function awm_renew($cal = 1, &$wartet = null) {
     /* C7: die Zweitschrift mit 0600 - copy() uebernimmt die Rechte nicht,
      * eine neu entstehende Zweitschrift bekaeme sonst die umask. */
     awm_datei_kopieren($p['config'], $p['backup'], 0600);       // Gruppe 18 (1.4.26; A13)
-    awm_datei_schreiben(awm_icsfile($cal), awm_utf8(awm_ics_entfalten($ics)));   // C1
+    if (awm_datei_quelle(awm_folgedatei($cal)) !== '') { @unlink(awm_folgedatei($cal)); }
+    awm_renew_merken($cal, $neu, 1);
     @unlink(awm_tmpdir() . '/state_' . (int) $cal . '.json');
     /* C3: der Abrufstand gilt jetzt fuer die neue Adresse - sonst hielte der
      * naechste Minutenlauf sie fuer fremd und riefe gleich noch einmal ab. */
@@ -5037,25 +5086,34 @@ function awm_renew_veraltet($url) {
     return false;
 }
 
-/** Cron: Erneuerung hoechstens einmal taeglich versuchen, wenn noetig. */
+/**
+ * Cron: Erneuerung versuchen, wenn noetig - einmal am Tag, nach einem Fehlschlag alle sechs Stunden. Liegt das
+ * Folgejahr schon als Folgedatei da, wird der Link auch bei ausgeschaltetem Haken noch umgestellt.
+ */
 function awm_renew_check() {
     $cfg = awm_config();
-    if (empty($cfg['autorenew'])) {
-        return;
-    }
     foreach (awm_cals() as $n => $c) {
-        if ($c['url'] === '') { continue; }        // hochgeladen: nichts zu erneuern
+        $f = awm_folgedatei($n);
+        $folge = awm_datei_quelle($f) !== '';
+        if ($folge && !awm_folge_gilt($n)) {
+            @unlink($f);
+            $folge = false;
+        }
+        if ($c['url'] === '' || awm_awb_bir_adresse($c['url']) !== null || (empty($cfg['autorenew']) && !$folge)) { continue; }
+        $s = awm_renew_stand($n);
+        if ($s['adresse'] === awm_adresse_kennung($c['url'])
+                && time() - $s['zeit'] < ($s['ok'] ? 86400 : AWM_RENEW_WIEDER)) {
+            continue;
+        }
+        if ($folge && (empty($cfg['autorenew']) || time() - filemtime($f) < 604800)
+                && awm_renew_wartet_bis(awm_series_datei(awm_icsfile($n), $n), (string) @file_get_contents($f), date('Ymd')) !== '') {
+            awm_renew_merken($n, $c['url'], 1);
+            continue;
+        }
         $st = awm_state(false, $n);
-        $need = $st['warnung'] === 1 || awm_renew_veraltet($c['url']);
-        if (!$need) {
-            continue;
+        if ($folge || $st['warnung'] === 1 || awm_renew_veraltet($c['url'])) {
+            awm_renew($n);
         }
-        $flag = awm_tmpdir() . '/renew_' . $n . '_' . date('Ymd');
-        if (is_file($flag)) {
-            continue;
-        }
-        @file_put_contents($flag, '1');
-        awm_renew($n);
     }
 }
 
@@ -5128,23 +5186,44 @@ function awm_selbstpruefung_erneuerung()
     $e = array();
     $p = function ($ok, $text) use (&$e) { $e[] = array($ok ? 1 : 0, $text); };
 
-    /* --- 1. AWM bleibt unveraendert --- */
+    /* --- 1. AWM: Formular der Abfuhrkalender-Seite --- */
     $awm = 'https://www.awm-muenchen.de/entsorgen/abfuhrkalender'
          . '?tx_awmabfuhrkalender_abfuhrkalender%5Bhausnummer%5D=1'
+         . '&tx_awmabfuhrkalender_abfuhrkalender%5Bstrasse%5D=Musterstr.'
          . '&tx_awmabfuhrkalender_abfuhrkalender%5Byear%5D=2026'
          . '&tx_awmabfuhrkalender_abfuhrkalender%5Bsection%5D=ics'
          . '&cHash=abc123';
-    $k = awm_renew_kand_awm($awm);
-    $p(count($k) === 1 && strpos($k[0], 'year%5D=2027') !== false,
-       awm_t('SELBST.E01'));
-    $p(count($k) === 1 && strpos($k[0], 'hausnummer%5D=1') !== false
-                       && strpos($k[0], 'cHash=abc123') !== false,
-       awm_t('SELBST.E02'));
+    $feld = function ($n, $art, $wert) {
+        return '<input type="' . $art . '" name="' . AWM_MUE_FELD . '[' . $n . ']" value="' . $wert . '" />';
+    };
+    $formular = function ($innen) {
+        return '<form id="abfuhrkalender" action="/entsorgen/abfuhrkalender?cHash=1">' . $innen . '</form>';
+    };
+    $start = $formular($feld('section', 'hidden', 'address') . $feld('strasse', 'text', '') . $feld('hausnummer', 'text', ''));
+    $seite = '';
+    foreach (array('2026' => 'abc123', '2027' => 'def456') as $jahr => $summe) {
+        $seite .= '<a href="' . str_replace(array(AWM_MUE_WIRT, '&', '2026', 'abc123'), array('', '&amp;', $jahr, $summe), $awm) . '">iCal</a>';
+    }
+    $gang = function ($antworten, &$grund, &$gesendet) use ($awm) {
+        $grund = '';
+        $gesendet = array();
+        $holen = function ($u, $daten) use (&$antworten, &$gesendet) { $gesendet[] = $daten; return array_shift($antworten); };
+        return awm_mue_ergebnis(awm_mue_angaben($awm), AWM_MUE_SEITE, $holen, $grund);
+    };
+    $links = $gang(array($start, $seite), $g, $weg);
+    $wahl = $links ? awm_mue_link_waehlen($links, awm_mue_angaben($awm), 2027, $g) : '';
+    $p($wahl === str_replace(array('2026', 'abc123'), array('2027', 'def456'), $awm), awm_t('SELBST.E01'));
+    $p(count($weg) === 2 && $weg[1] === array(AWM_MUE_FELD . '[section]' => 'address', AWM_MUE_FELD . '[strasse]' => 'Musterstr.',
+        AWM_MUE_FELD . '[hausnummer]' => '1'), awm_t('SELBST.E02'));
     $p(awm_renew_strategie($awm) !== null
-       && awm_renew_strategie($awm)['kand'] === 'awm_renew_kand_awm',
+       && awm_renew_strategie($awm)['fallback'] === 'awm_renew_formular_awm',
        awm_t('SELBST.E03'));
-    $p(awm_renew_kand_awm('https://www.awm-muenchen.de/ohne-jahr.ics') === array(),
-       awm_t('SELBST.E04'));
+    $r = awm_renew_formular_awm('https://www.awm-muenchen.de/ohne-jahr.ics');
+    $p($r[0] === '' && $r[2] === 'LINK', awm_t('SELBST.E04'));
+    $takt = $formular('<select name="' . AWM_MUE_FELD . '[leerungszyklus][R]"><option value="1/2;G">a</option><option value="1/2;U">b</option></select>');
+    $p($gang(array($start, $takt), $g, $weg) === false && $g === 'WAHL', awm_t('SELBST.E24'));
+    $p($gang(array($start, $start), $g, $weg) === false && $g === 'ADRESSE', awm_t('SELBST.E25'));
+    $p($links && awm_mue_link_waehlen($links, awm_mue_angaben($awm), 2028, $g) === '' && $g === 'JAHR', awm_t('SELBST.E26'));
 
     /* --- 2. Abfallplus / abfall.io --- */
     $aio = 'https://api.abfall.io/?key=f35bd08b&mode=export&idhousenumber=2859'
@@ -5667,7 +5746,7 @@ function awm_t($schluessel)
  */
 function awm_aktive_tonnen($cal = 1)
 {
-    $serien = array_merge(awm_series($cal), awm_eigene_termine($cal));
+    $serien = array_merge(awm_series($cal), awm_zusatz_termine($cal));
     if (!$serien) {
         return array('rest', 'bio', 'papier', 'wert');
     }
@@ -6924,6 +7003,7 @@ function awm_aktion($aktion, $cal = 1, $quelle = 'http')
             return awm_aktion_ergebnis(false, 'GEBREMST (noch ' . $w . ' s)', 429,
                 'FETCH;OK=0;ERR=GEBREMST;WARTE=' . $w . "\n");
         }
+        awm_gelb_anstossen($cal);
         $st = awm_state(true, $cal);
         foreach (array_keys(awm_cals()) as $n) {
             awm_mqtt_publish(null, $n);
@@ -6953,10 +7033,15 @@ function awm_aktion($aktion, $cal = 1, $quelle = 'http')
         /* 1.4.31 (AW-1): "fehlgeschlagen" waere hier falsch - der Kalender ist da, er wartet nur. */
         if (!$ok && $wartet !== '') {
             return awm_aktion_ergebnis(false, 'WARTET', 200, 'RENEW;OK=0;ERR=WARTET;BIS=' . $wartet . "\n"
-                . 'Neuer Kalender gefunden; Termine bleiben, Uebernahme nach dem letzten Termin ' . $wartet . ".\n");
+                . 'Neuer Kalender gefunden, seine Termine gelten schon; der Link wird nach dem letzten Termin ' . $wartet . " umgestellt.\n");
         }
+        $rs = awm_renew_stand($cal);
+        $rc = awm_cal($cal);
+        if ($rc === null || $rs['adresse'] !== awm_adresse_kennung($rc['url'])) { $rs['grund'] = ''; }
+        $rn = $rc !== null && ($rc['url'] === '' || awm_awb_bir_adresse($rc['url']) !== null);
         return awm_aktion_ergebnis($ok, $ok ? '' : 'ERNEUERUNG_GESCHEITERT', 200, 'RENEW;OK=' . ($ok ? 1 : 0) . "\n"
-            . ($ok ? 'Neuer Link gespeichert.' : 'Erneuerung fehlgeschlagen - Details im Protokoll.') . "\n");
+            . ($ok ? 'Neuer Link gespeichert.' : ($rn ? awm_t('MELD.RENEW_NICHTS') : 'Erneuerung fehlgeschlagen'
+                . ($rs['grund'] !== '' ? ': ' . awm_t('MELD.RENEW_G_' . $rs['grund']) : ' - Details im Protokoll.'))) . "\n");
     }
     return awm_aktion_ergebnis(false, 'UNBEKANNT', 400, '');
 }
@@ -7398,7 +7483,7 @@ function awm_sicherung_lesen($roh, &$namen = null, &$r = null, $jetzt = null)
  * audio/push/time/audio2/time2, ruhe urlaub/nachts/von/bis/bis_datum/frei (1.4.45), ansage
  * vorlage/vorlage2, tts awm_ansage_schluessel() und die Sprechtoken (ein
  * gesichertes Sprechtoken weist awm_wert_pruefen() ab), je Kalender
- * name/url/hochgeladen/ansage/zonen/regeln/regeln_modus/termine, je Regel
+ * name/url/hochgeladen/ansage/zonen/gelb/gelb_adresse/gelb_gebiet/regeln/regeln_modus/termine, je Regel
  * muster/tonne/art, je eigenem Termin datum/tonne/text.
  */
 function awm_sicherung_beschreibung(&$gruende = null)
@@ -7409,7 +7494,7 @@ function awm_sicherung_beschreibung(&$gruende = null)
     $tts_knoten = in_array('ziele', $tts, true)
         ? array('ziele' => sicherung_liste(array('art', 'wo', 'laut', 'sprache', 'ein'))) : array();
     $schluessel = array(
-        'cals'   => sicherung_liste(array('name', 'url', 'hochgeladen', 'ansage', 'zonen', 'regeln', 'regeln_modus', 'termine'), '',
+        'cals'   => sicherung_liste(array('name', 'url', 'hochgeladen', 'ansage', 'zonen', 'gelb', 'gelb_adresse', 'gelb_gebiet', 'regeln', 'regeln_modus', 'termine'), '',
                         array('regeln' => sicherung_liste(array('muster', 'tonne', 'art')),
                               'termine' => sicherung_liste(array('datum', 'tonne', 'text')))),
         'notify' => sicherung_block(array('audio', 'push', 'time', 'audio2', 'time2')),
@@ -7538,6 +7623,7 @@ function awm_eingabe_felder($formular)
         'save' => array(
             'cal_name' => array('text', $k), 'cal_url' => array('text', $k),
             'cal_ansage' => array('haken', $k), 'cal_zonen' => array('text', $k),
+            'cal_gelb' => array('haken', $k), 'cal_gelb_adresse' => array('text', $k), 'cal_gelb_gebiet' => array('text', $k),
             'fetch_days' => $t, 'lookahead' => $t, 'hinweis_woerter' => $t,
             'autorenew' => $h, 'melden' => $h,
             'notify_audio' => $h, 'notify_push' => $h, 'notify_time' => $t,
@@ -7862,17 +7948,42 @@ function awm_spaet_schluessel()
  * Gruppe 18 (1.4.26; N3, Pflicht; Bauart G17 N2): beim Zurueckspielen behaelt jeder Spaetschluessel, den die Datei $roh
  * NICHT traegt, den aktuellen Wert aus $vorher - awm_sicherung_lesen() beginnt bei den Vorgaben, und eine
  * 1.4.25-Sicherung schaltete sonst endpunkt_ein einer Bestandsanlage still auf 0. Rueckgabe array($neu, behaltene
- * Schluessel) fuer den Hinweis "nicht in der Sicherung, unveraendert". EINE Stelle fuer index.php und die Probe.
+ * Schluessel, Kalender ohne ihre bisherige Gelbe Tonne) fuer die Hinweise. EINE Stelle fuer index.php und die Probe.
  */
 function awm_sicherung_spaet_behalten(array $neu, $roh, array $vorher)
 {
     $d = json_decode((string) $roh, true);
-    $liste = array();
+    $liste = $weg = array();
     foreach (awm_spaet_schluessel() as $k) {
         if (is_array($d) && !array_key_exists($k, $d) && array_key_exists($k, $vorher)) {
             $neu[$k] = $vorher[$k];
             $liste[] = $k;
         }
+    }
+    if (is_array($d) && isset($d['cals'], $neu['cals']) && is_array($d['cals']) && is_array($neu['cals'])) {
+        $wer = function ($c, $i) {
+            $url = isset($c['url']) ? (string) $c['url'] : '';
+            $anschrift = awm_gelb_wirksam('', $url);
+            return $url === '' ? 'datei|' . $i . '|' . (isset($c['name']) ? $c['name'] : '') : ($anschrift !== '' ? 'awm|' . $anschrift : $url);
+        };
+        $kennt = false;
+        foreach ($d['cals'] as $c) { $kennt = $kennt || (is_array($c) && array_key_exists('gelb', $c)); }
+        foreach (!$kennt && isset($vorher['cals']) ? array_values((array) $vorher['cals']) : array() as $j => $v) {
+            if (!is_array($v) || empty($v['gelb'])) { continue; }
+            $da = false;
+            foreach (array_keys($neu['cals']) as $platz => $i) {
+                $c = $neu['cals'][$i];
+                if (!is_array($c) || !empty($c['gelb']) || $wer($c, $platz) !== $wer($v, $j)) { continue; }
+                foreach (array('gelb', 'gelb_adresse', 'gelb_gebiet') as $k) {
+                    if (isset($v[$k])) { $neu['cals'][$i][$k] = $v[$k]; }
+                }
+                $liste[] = 'cals.gelb';
+                $da = true;
+                break;
+            }
+            if (!$da) { $weg[] = isset($v['name']) ? (string) $v['name'] : ''; }
+        }
+        $liste = array_values(array_unique($liste));
     }
     /* Welle Mehrfach-Ziele (Sprachmodul 1.2.1, Spaetliste): fehlt die Liste der weiteren Ziele in der Sicherung (Datei einer
      * aelteren Fassung), gelten die jetzigen weiteren Ziele weiter - genannt im Hinweis. Eine Sicherung MIT leerer Liste
@@ -7883,7 +7994,7 @@ function awm_sicherung_spaet_behalten(array $neu, $roh, array $vorher)
             (isset($vorher['tts']) && is_array($vorher['tts'])) ? $vorher['tts'] : null);
     }
     foreach ($aw_spaete as $aw_sn) { $liste[] = $aw_sn; }     // Welle Mehrfach-Ziele: tts.ziele (Spaetliste)
-    return array($neu, $liste);
+    return array($neu, $liste, $weg);
 }
 
 /** Schluessel frueherer Fassungen, die es nicht mehr gibt. */

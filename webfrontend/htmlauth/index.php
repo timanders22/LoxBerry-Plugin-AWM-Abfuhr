@@ -17,7 +17,8 @@
  */
 
 require_once __DIR__ . '/eingaben.php';
-eingaben_pruefen(array('bin_art' => 1, 'bin_titel' => 1, 'bin_tonne' => 1, 'cal_ansage' => 1, 'cal_name' => 1, 'cal_url' => 1,
+eingaben_pruefen(array('bin_art' => 1, 'bin_titel' => 1, 'bin_tonne' => 1, 'cal_ansage' => 1, 'cal_gelb' => 1, 'cal_gelb_adresse' => 1,
+    'cal_gelb_da' => 1, 'cal_gelb_gebiet' => 1, 'cal_name' => 1, 'cal_url' => 1,
     'cal_zonen' => 1, 'term_datum' => 1, 'term_text' => 1, 'term_tonne' => 1, 'tts_ziel_art' => 1, 'tts_ziel_ein' => 1,
     'tts_ziel_laut' => 1, 'tts_ziel_loeschen' => 1, 'tts_ziel_sprache' => 1, 'tts_ziel_wo' => 1));
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
@@ -738,6 +739,7 @@ if ($aw_post && isset($_POST['fetchnow'])) {
     $aw_msgs = array();
     foreach (awm_cals() as $aw_n => $aw_c) {
         list($aw_fok, $aw_fq) = awm_fetch(true, $aw_n);
+        if (awm_gelb_anstossen($aw_n)) { $aw_hinweise[] = sprintf(awm_t('GELB.ANGESTOSSEN'), $aw_c['name']); }
         awm_state(true, $aw_n);
         if ($aw_fq === 'gebremst') {         // C5: ausdruecklich sagen
             $aw_msgs[] = $aw_c['name'] . ': ' . sprintf(awm_t('MELD.ABRUF_GEBREMST'),
@@ -772,6 +774,7 @@ if ($aw_post && isset($_POST['save']) && !isset($_POST['meld_test'])) {     // 1
     $aw_ans = isset($_POST['cal_ansage']) ? (array) $_POST['cal_ansage'] : array();
     $aw_zon = isset($_POST['cal_zonen']) ? (array) $_POST['cal_zonen'] : array();
     $aw_liste = array();
+    $aw_shinw = array();
     for ($aw_i = 0; $aw_i < AWM_MAX_KALENDER; $aw_i++) {
         $aw_u = trim((string) (isset($aw_urls[$aw_i]) ? $aw_urls[$aw_i] : ''));
         $aw_alt = isset($aw_alt_cals[$aw_i]) ? (array) $aw_alt_cals[$aw_i] : array();
@@ -807,6 +810,29 @@ if ($aw_post && isset($_POST['save']) && !isset($_POST['meld_test'])) {     // 1
             $aw_fehler[] = sprintf(awm_t('MELD.ZONEN'), $aw_zz);
             $aw_bean[] = 'cal_zonen.' . $aw_i;
             $aw_eintrag['zonen'] = isset($aw_alt['zonen']) && is_string($aw_alt['zonen']) ? $aw_alt['zonen'] : '';
+        }
+        if (!empty($_POST['cal_gelb_da'][$aw_i])) {
+            $aw_ga = isset($_POST['cal_gelb_adresse'][$aw_i]) ? trim((string) $_POST['cal_gelb_adresse'][$aw_i]) : '';
+            $aw_gg = isset($_POST['cal_gelb_gebiet'][$aw_i]) ? (string) $_POST['cal_gelb_gebiet'][$aw_i] : '';
+            $aw_eintrag['gelb'] = !empty($_POST['cal_gelb'][$aw_i]) ? 1 : 0;
+            if (awm_text_zeichen_ok($aw_ga)) {
+                if (awm_gelb_wirksam(isset($aw_alt['gelb_adresse']) ? $aw_alt['gelb_adresse'] : '', isset($aw_alt['url']) ? $aw_alt['url'] : '')
+                        !== awm_gelb_wirksam($aw_ga, $aw_u)) {
+                    if ($aw_gg !== '' && $aw_eintrag['gelb']) { $aw_shinw[] = sprintf(awm_t('GELB.NEUE_ANSCHRIFT'), $aw_i + 1); }
+                    $aw_gg = '';
+                }
+                $aw_eintrag['gelb_adresse'] = $aw_ga;
+            } else {
+                $aw_fehler[] = sprintf(awm_t('MELD.TEXT_ZEICHEN'), awm_t('GELB.L_ADRESSE'));
+                $aw_bean[] = 'cal_gelb_adresse.' . $aw_i;
+            }
+            if (awm_ist_gelb_gebiet($aw_gg)) { $aw_eintrag['gelb_gebiet'] = $aw_gg; }
+        }
+        $aw_la_neu = awm_mue_angaben($aw_u);
+        $aw_la_alt = awm_mue_angaben(isset($aw_alt['url']) ? $aw_alt['url'] : '');
+        if (isset($aw_la_neu['year'], $aw_la_alt['year']) && $aw_la_neu['year'] > $aw_la_alt['year']) {
+            $aw_le = awm_datei_ende(awm_icsfile(aw_calnummer($aw_new, $aw_i)));
+            if ($aw_le >= date('Ymd') && $aw_la_alt['year'] >= date('Y')) { $aw_shinw[] = sprintf(awm_t('MELD.LINK_FOLGEJAHR'), $aw_i + 1, $aw_la_neu['year'], aw_d($aw_le)) . ' ' . awm_t(empty($_POST['autorenew']) ? 'MELD.RENEW_AUS' : 'MELD.RENEW_AN'); }
         }
         $aw_liste[] = $aw_eintrag;
     }
@@ -965,6 +991,7 @@ if ($aw_post && isset($_POST['save']) && !isset($_POST['meld_test'])) {     // 1
     } elseif (aw_speichern($aw_new, $aw_fehler)) {
         $aw_saved = true;
         awm_kalenderdateien_umziehen(awm_kalender_karte($aw_vorher['cals'], $aw_new['cals']));
+        foreach ($aw_shinw as $aw_sh) { $aw_hinweise[] = $aw_sh; }
         foreach ($aw_thinw as $aw_th) { $aw_hinweise[] = $aw_th['text']; }     // Welle Mehrfach-Ziele: erst nach dem Speichern
         foreach (array_keys(awm_cals()) as $aw_n) { awm_state(true, $aw_n); }
         aw_mqtt_folgen($aw_vorher, $aw_new, $aw_hinweise, $aw_fehler);    // M4: entfernte Kalender
@@ -1013,13 +1040,13 @@ if ($aw_post && isset($_POST['awm_zurueck'])) {
          * Beanstandung GAR NICHTS (alle Beanstandungen, nicht nur die erste). Was diese Linie danach
          * tut, steht in den Rueckrufen - dieselben Schritte wie bis 1.4.36. */
         $awm_b = awm_sicherung_beschreibung();
-        $awm_ziele_spaet = array();
+        $awm_ziele_spaet = $awm_gelb_weg = array();
         $awm_b['jetzt'] = function () { return awm_config(true); };
         /* Nr. 36 b: die Sprechtoken stehen nicht in der Sicherung (eine Datei MIT einem weist
          * awm_wert_pruefen() ab) - die geltenden BLEIBEN. Welle Mehrfach-Ziele: fehlt tts.ziele in der
          * Datei (aeltere Fassung), gelten die jetzigen weiteren Ziele (awm_sicherung_spaet_behalten()). */
-        $awm_b['vorbereiten'] = function ($neu, $vorher) use ($awm_roh, &$awm_ziele_spaet) {
-            list($neu, $liste) = awm_sicherung_spaet_behalten($neu, $awm_roh, $vorher);
+        $awm_b['vorbereiten'] = function ($neu, $vorher) use ($awm_roh, &$awm_ziele_spaet, &$awm_gelb_weg) {
+            list($neu, $liste, $awm_gelb_weg) = awm_sicherung_spaet_behalten($neu, $awm_roh, $vorher);
             $awm_ziele_spaet = array_values(array_diff($liste, awm_spaet_schluessel()));
             if (!isset($neu['tts']) || !is_array($neu['tts'])) { $neu['tts'] = array(); }
             $neu['tts'] = ansage_sicherung_tokens_behalten($neu['tts'], isset($vorher['tts']) ? $vorher['tts'] : array());
@@ -1049,6 +1076,9 @@ if ($aw_post && isset($_POST['awm_zurueck'])) {
         foreach ($awm_m['hinweise'] as $awm_x) { $aw_hinweise[] = $awm_x; }
         if ($awm_r['gespeichert'] && $awm_ziele_spaet) {
             $aw_hinweise[] = sprintf(awm_t('EINST.SICH_SPAET_BEHALTEN'), aw_e(implode(', ', $awm_ziele_spaet)));
+        }
+        if ($awm_r['gespeichert'] && $awm_gelb_weg) {
+            $aw_hinweise[] = sprintf(awm_t('EINST.SICH_GELB_WEG'), aw_e(implode(', ', $awm_gelb_weg)));
         }
     }
 }
@@ -1367,7 +1397,8 @@ if ($aw_frame) {
     /* 1.4.36 (A10): der Satz nach der Art der Quelle - dieselbe Weiche wie awm_renew(). */
     $aw_ke = awm_kalender_endet_schluessel(isset($aw_cals[$aw_n]) ? $aw_cals[$aw_n] : null); ?>
 <div class="sm-warnung"><b><?= aw_t('MELD.ACHTUNG') ?></b> <?= $aw_ke === 'KALENDER_ENDET_SEITE' ? aw_t('MELD.KALENDER_ENDET_SEITE')
-    : ($aw_ke === 'KALENDER_ENDET_DATEI' ? aw_t('MELD.KALENDER_ENDET_DATEI') : aw_t('MELD.KALENDER_ENDET')) ?></div>
+    : ($aw_ke === 'KALENDER_ENDET_DATEI' ? aw_t('MELD.KALENDER_ENDET_DATEI') : aw_t('MELD.KALENDER_ENDET')) ?><?php
+    if ($aw_ke === 'KALENDER_ENDET') { echo ' ' . aw_e(awm_renew_hinweis($aw_n, $aw_cals[$aw_n]['url'])); } ?></div>
 <?php } ?>
 <?php if (!empty($aw_st['luecken'])) { ?>
 <div class="sm-warnung"><b><?= aw_t('MELD.LUECKEN') ?></b> <?= aw_t('MELD.LUECKEN_TEXT') ?>
@@ -1428,10 +1459,13 @@ if ($aw_frame) {
 <td><input data-role="none" type="text" name="cal_url[]" value="<?= aw_e(aw_ew('save', 'cal_url.' . $aw_i, $aw_c['url'])) ?>"<?= aw_em('save', 'cal_url.' . $aw_i) ?> placeholder="https://www.awm-muenchen.de/...&amp;section=ics&amp;...">
 <?php if (!empty($aw_c['hochgeladen'])) { ?><div class="sm-hilfe"><?= aw_t('EINST.IST_HOCHGELADEN') ?><?php
     $aw_nr = aw_calnummer($aw_cfg, $aw_i);
-    if ($aw_nr > 0 && is_file(awm_folgedatei($aw_nr))) {
+    if ($aw_nr > 0 && awm_folge_gilt($aw_nr)) {
         $aw_fe = awm_datei_ende(awm_folgedatei($aw_nr), $aw_nr);
         echo ' ' . sprintf(aw_t('EINST.IST_FOLGE'), $aw_fe === '' || $aw_fe === '99991231' ? '-' : substr($aw_fe, 6, 2) . '.' . substr($aw_fe, 4, 2) . '.' . substr($aw_fe, 0, 4));
-    } ?></div><?php } ?></td>
+    } ?></div><?php } elseif ($aw_c['url'] !== '' && awm_folge_gilt(aw_calnummer($aw_cfg, $aw_i))) {
+    $aw_nr = aw_calnummer($aw_cfg, $aw_i);
+    $aw_fe = awm_datei_ende(awm_folgedatei($aw_nr), $aw_nr); ?>
+<div class="sm-hilfe"><?= sprintf(aw_t('EINST.IST_FOLGE_LINK'), $aw_fe === '' || $aw_fe === '99991231' ? '-' : aw_e(aw_d($aw_fe))) ?></div><?php } ?></td>
 <td style="text-align:center;"><input data-role="none" type="checkbox" name="cal_ansage[<?= $aw_i ?>]" value="1" <?= aw_eh('save', 'cal_ansage.' . $aw_i, !empty($aw_c['ansage'])) ? 'checked' : '' ?>></td>
 <td><input data-role="none" type="text" name="cal_zonen[<?= $aw_i ?>]" value="<?= aw_e(aw_ew('save', 'cal_zonen.' . $aw_i, $aw_c['zonen'])) ?>"<?= aw_em('save', 'cal_zonen.' . $aw_i) ?> placeholder="<?= aw_t('EINST.PH_ZONEN') ?>"></td>
 </tr>
@@ -1448,6 +1482,52 @@ if ($aw_frame) {
 <?= aw_t('EINST.AWM_4') ?><br>
 <span class="sm-hilfe"><b><?= aw_t('EINST.HINWEIS') ?></b> <?= awm_t('EINST.AWM_JAHR') ?></span>
 </div>
+
+<h2><?= aw_t('GELB.H') ?></h2>
+<div class="sm-hinweis"><?= awm_t('GELB.WAS') ?></div>
+<?php $aw_gz = 0;
+for ($aw_i = 0; $aw_i < AWM_MAX_KALENDER; $aw_i++) {
+    $aw_nr = isset($aw_cfg['cals'][$aw_i]) && awm_cal_eingerichtet($aw_cfg['cals'][$aw_i]) ? aw_calnummer($aw_cfg, $aw_i) : 0;
+    if ($aw_nr < 1) { continue; }
+    $aw_gz++;
+    $aw_c = $aw_cals[$aw_nr];
+    $aw_gs = awm_gelb_stand($aw_nr);
+    $aw_gn = awm_gelb_angabe($aw_nr);
+    $aw_gp = $aw_gn !== null && $aw_gs['kennung'] === $aw_gn['kennung'];
+    $aw_gw = $aw_gp ? $aw_gs['auswahl'] : array();
+    if ($aw_c['gelb_gebiet'] !== '') { $aw_gw += array($aw_c['gelb_gebiet'] => array('', 0, '')); }
+    $aw_gg = $aw_gp ? $aw_gs['grund'] : '';
+    $aw_gh = $aw_gp && $aw_gs['ok'] ? ($aw_gs['jahr_offen'] === '' ? 'GELB.H_GEBIET_DA' : '')
+        : ($aw_gg === 'WAHL' ? 'GELB.H_GEBIET' : ($aw_gg === 'HAUSNUMMER' ? 'GELB.H_GEBIET_NR' : '')); ?>
+<div class="sm-row">
+    <div class="sm-feld">
+        <input data-role="none" type="hidden" name="cal_gelb_da[<?= $aw_i ?>]" value="1">
+        <label style="display:inline-flex;align-items:center;gap:6px;">
+            <input data-role="none" type="checkbox" name="cal_gelb[<?= $aw_i ?>]" value="1" <?= aw_eh('save', 'cal_gelb.' . $aw_i, !empty($aw_c['gelb'])) ? 'checked' : '' ?>> <?= sprintf(aw_t('GELB.L_EIN'), aw_e($aw_c['name'])) ?>
+        </label>
+        <div class="sm-hilfe"><?= $aw_gn === null ? aw_t('GELB.H_EIN') : '<span class="' . ($aw_gp && !$aw_gs['ok'] ? 'sm-aus' : ($aw_gp ? 'sm-an' : 'sm-grau')) . '">' . aw_e($aw_gp ? awm_gelb_text($aw_gs) : awm_t('GELB.OFFEN')) . '</span>' ?></div>
+    </div>
+    <div class="sm-feld">
+        <label><?= aw_t('GELB.L_ADRESSE') ?></label>
+        <input data-role="none" type="text" name="cal_gelb_adresse[<?= $aw_i ?>]" value="<?= aw_e(aw_ew('save', 'cal_gelb_adresse.' . $aw_i, $aw_c['gelb_adresse'])) ?>"<?= aw_em('save', 'cal_gelb_adresse.' . $aw_i) ?> placeholder="<?= aw_t('GELB.PH_ADRESSE') ?>">
+        <div class="sm-hilfe"><?= aw_t('GELB.H_ADRESSE') ?></div>
+    </div>
+<?php if (count($aw_gw) > 1 || $aw_c['gelb_gebiet'] !== '' || ($aw_gw && in_array($aw_gg, array('HAUSNUMMER', 'WAHL', 'GEWAEHLT'), true))) { ?>
+    <div class="sm-feld">
+        <label><?= aw_t('GELB.L_GEBIET') ?></label>
+        <select data-role="none" name="cal_gelb_gebiet[<?= $aw_i ?>]">
+        <option value=""><?= aw_t('GELB.GEBIET_SELBST') ?></option>
+<?php foreach ($aw_gw as $aw_gk => $aw_gv) { ?>
+        <option value="<?= aw_e($aw_gk) ?>"<?= aw_ew('save', 'cal_gelb_gebiet.' . $aw_i, $aw_c['gelb_gebiet']) === (string) $aw_gk ? ' selected' : '' ?>><?= aw_e(awm_gelb_name((string) $aw_gk, $aw_gv[0]) . ($aw_gv[1] ? ', ' . awm_t('GELB.TAG_' . (int) $aw_gv[1]) : '') . ($aw_gv[2] !== '' ? ' (' . $aw_gv[2] . ')' : '')
+            . ($aw_gs['jahr_offen'] !== '' && !empty($aw_gv[3]) ? ', ' . implode('/', $aw_gv[3]) : '')) ?></option>
+<?php } ?>
+        </select>
+        <?php if ($aw_gh !== '') { ?><div class="sm-hilfe"><?= aw_t($aw_gh) ?></div><?php } ?>
+    </div>
+<?php } ?>
+</div>
+<?php }
+if (!$aw_gz) { ?><div class="sm-hilfe"><?= aw_t('GELB.OHNE_KALENDER') ?></div><?php } ?>
 
 <div class="sm-step"><b><?= aw_t('QUELLEN.H_WEITERE') ?></b><br>
 <?= aw_t('QUELLEN.EINLEITUNG') ?>
@@ -2159,7 +2239,7 @@ $aw_bl = awm_bausteinseiten(); ?>
 
 <?php
 $aw_pruef = awm_selbstpruefung_regeln();
-$aw_pruef = array_merge($aw_pruef, awm_selbstpruefung_erneuerung());
+$aw_pruef = array_merge($aw_pruef, awm_selbstpruefung_erneuerung(), awm_selbstpruefung_muenchen());
 $aw_pruef = array_merge($aw_pruef, awm_selbstpruefung_robust());
 // Die Reiterliste gegen die Bereiche halten - drei Stellen, die
 // auseinanderlaufen koennen (Hausstandard).
@@ -2254,6 +2334,10 @@ if (!$aw_dg['regelfehler']) { echo '<span class="sm-an">' . aw_t('TEST.D_REGELFE
 else { foreach ($aw_dg['regelfehler'] as $aw_rf) {
     echo '<span class="sm-aus">' . aw_e($aw_rf) . '</span><br>';
 } } ?></td></tr>
+<?php if (awm_gelb_angabe($aw_n) !== null) { $aw_gt = array_column(awm_gelb_termine($aw_n), 'start'); ?>
+<tr><td><?= aw_t('GELB.TERMIN') ?></td><td><?= aw_e(awm_gelb_text(awm_gelb_stand($aw_n))) ?><?php
+if ($aw_gt) { echo '<br>' . sprintf(aw_t('GELB.D_TERMINE'), count($aw_gt), aw_e(aw_d(min($aw_gt))), aw_e(aw_d(max($aw_gt)))); } ?></td></tr>
+<?php } ?>
 <tr><td><?= aw_t('TEST.D_LUECKEN') ?></td><td><?php
 if (!$aw_dg['luecken']) { echo '<span class="sm-an">' . aw_t('TEST.D_KEINE_LUECKEN') . '</span>'; }
 else { foreach ($aw_dg['luecken'] as $aw_l) {

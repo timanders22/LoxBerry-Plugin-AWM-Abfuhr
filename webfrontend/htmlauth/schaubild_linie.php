@@ -12,7 +12,7 @@ if (!function_exists('awm_schaubild')) {
 function awm_schaubild_tage($n, $tage, array $arten)
 {
     $datei = awm_series($n);
-    $serien = array_merge($datei, awm_eigene_termine($n));
+    $serien = array_merge($datei, awm_zusatz_termine($n));
     $regeln = awm_regeln($n);
     $modus = awm_regeln_modus($n);
     $aus = array('tonnen' => array(), 'entfallen' => array(), 'ende' => '');

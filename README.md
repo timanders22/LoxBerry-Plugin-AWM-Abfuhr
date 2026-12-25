@@ -23,6 +23,14 @@ Der Name „AWM“ steht noch im Plugin-Ordner und in den Adressen
 Dateinamen. Sie gelten für jeden Entsorger gleich und bleiben, damit eingerichtete
 Anlagen weiterlaufen.
 
+## Neu in 1.4.50
+
+- **Gelbe Tonne München (ab 01.01.2027):** Die Gelbe Tonne am Haus leert nicht der AWM, sondern je nach Stadtteil KNETTENBRECH + GURDULIC (München-Ost) oder RMG (München-West). Im Reiter *Einstellungen* gibt es dafür den Abschnitt „Gelbe Tonne München“, ab Werk aus. Das Plugin sucht Straße und Hausnummer – aus dem AWM-Link oder aus dem Feld daneben – in den Verzeichnissen beider Firmen und trägt die Termine als Tonne „Wertstoff/Gelb“ in den gewählten Kalender ein. Ansage, MQTT, Loxone und Schaubild behandeln sie wie jede andere Tonne. Steht eine Straße in mehreren Gebieten, zeigt das Plugin sie zur Auswahl an, statt zu raten. Die Anschrift verlässt den LoxBerry dabei nicht: Die Verzeichnisse werden ganz geladen und hier durchsucht.
+- **Behoben – Jahreswechsel beim AWM:** Die Warnung „Der Kalender liefert in weniger als 30 Tagen keine Termine mehr“ blieb stehen, obwohl der AWM das neue Jahr schon anbot. Der Link des AWM trägt eine Prüfsumme; mit einer nur hochgezählten Jahreszahl antwortet die Seite mit „404“. Das Plugin füllt jetzt das Formular der Abfuhrkalender-Seite mit Straße und Hausnummer aus dem bisherigen Link aus und übernimmt den Link fürs Folgejahr.
+- **Das neue Jahr gilt sofort:** Ein gefundener Folgejahr-Kalender wird neben dem laufenden abgelegt, die Warnung entfällt. Der Link wird nach dem letzten Termin des alten Jahres umgestellt.
+- **Grund statt Schweigen:** Misslingt die Erneuerung, steht bei der Warnung, wann der letzte Versuch war und woran er scheiterte (Seite antwortet nicht, Adresse unbekannt, Auswahl nötig, neues Jahr noch nicht angeboten). Der nächste Versuch folgt nach sechs Stunden statt am nächsten Tag.
+- Eigene Sondertermine verdecken das Ende eines Kalenders nicht mehr: Für die Warnung zählt nur der Kalender selbst.
+
 ## Neu in 1.4.49
 
 - **Neuer Reiter „Schaubild“:** Er zeigt die nächste Abfuhr je Tonne, die nächsten vier Wochen als Zeitleiste mit verschobenen und gestrichenen Tagen und je Kalender, wie weit die Daten reichen. Quittieren, Ansage, Test-Pushnachricht und Abruf lassen sich dort bedienen; das ist ab Werk gesperrt. Der Probelauf zeigt, was gesendet würde, und darunter stehen die letzten 20 Befehle.
@@ -695,12 +703,15 @@ scheitert es, erscheint der Rat als Warnung. In WSL nachgestellt
 - **Lücken-Erkennung**: streicht der Entsorger einen Termin, ohne einen Ersatz
   zu nennen, wird das angezeigt statt verschwiegen
 - **Warnungen im LoxBerry-Meldebereich** bei ausgelaufenem Kalender, dreimal
-  gescheitertem Abruf und misslungener Jahres-Erneuerung
+  gescheitertem Abruf, misslungener Jahres-Erneuerung und wenn die Termine der
+  Gelben Tonne fehlen oder auslaufen
 - **Jahres-Erneuerung**: Endet der Kalender in weniger als 30 Tagen, versucht
-  das Plugin selbst einen frischen Link — mit eigenen Strategien für AWM
-  München, Abfallplus/abfall.io, Jumomind/MyMüll und ATURIS; bei allen anderen
-  Links zählt es eine Jahreszahl hoch, die genau einmal im Link steht
+  das Plugin selbst einen frischen Link — beim AWM München über das Formular
+  der Abfuhrkalender-Seite, mit eigenen Strategien für Abfallplus/abfall.io,
+  Jumomind/MyMüll und ATURIS; bei allen anderen Links zählt es eine Jahreszahl hoch, die genau einmal im Link steht
   (Einzelheiten unter „Einrichtung (andere Entsorger)“)
+- **Gelbe Tonne München** (ab 2027, KNETTENBRECH + GURDULIC und RMG): Termine
+  nach Straße und Hausnummer aus den Verzeichnissen beider Firmen, ab Werk aus
 - Konfiguration, Protokoll und Kalender überleben Plugin-Updates. Bei einer
   **Neuinstallation** werden gesicherte Einstellungen und Kalender einer
   früheren Installation nicht eingespielt, sondern nach `….alt` beiseitegelegt
@@ -798,6 +809,8 @@ darunter unter „Alles auf einmal anlegen“.
 3. Link in der Plugin-Oberfläche als „iCal-Adresse“ eintragen, speichern.
 4. „Jetzt abrufen“ klicken — fertig; ab dann hält das Plugin die Termine
    automatisch aktuell.
+5. Für die Gelbe Tonne (ab 2027) im Abschnitt „Gelbe Tonne München“ den Haken
+   setzen und speichern. Die Anschrift nimmt das Plugin aus dem AWM-Link.
 
 Bietet der eigene Entsorger keine dauerhafte Adresse, sondern nur eine Datei
 zum Herunterladen: die Datei unter „Kalenderdatei hochladen“ übergeben.
@@ -833,32 +846,36 @@ Anbieter der Kalendersysteme haben keine eigene Adresseingabe.
 **Jahres-Erneuerung des Links** (Haken „Kalender-Adresse zum Jahreswechsel
 automatisch erneuern“, ab Werk an): Liefert der Kalender in weniger als 30 Tagen
 keine Termine mehr oder nennt ein Jahres-Parameter im Link (`year`, `jahr`,
-`kalenderjahr`, `timeperiod`) ein vergangenes Jahr, sucht das Plugin höchstens
-einmal am Tag selbst den Link fürs Folgejahr (von Hand: `?renew=1&token=…`). Die
-Strategie wählt es am Link:
+`kalenderjahr`, `timeperiod`) ein vergangenes Jahr, sucht das Plugin selbst den
+Link fürs Folgejahr: einmal am Tag, nach einem Fehlschlag wieder nach sechs
+Stunden (von Hand: `?renew=1&token=…`). Die Strategie wählt es am Link:
 
 | Link enthält | Strategie |
 |---|---|
-| `awm-muenchen.de` | AWM München: das Jahr im Parameter `year` hochzählen; klappt das nicht, die Ergebnisseite des AWM nach dem neuen iCal-Link durchsuchen |
+| `awm-muenchen.de` | AWM München: das Formular der Abfuhrkalender-Seite mit Straße, Hausnummer und Leerungstakt aus dem bisherigen Link ausfüllen und den Link fürs Folgejahr übernehmen |
 | `abfall.io` | Abfallplus/abfall.io: das Zeitfenster `timeperiod=JJJJ0101-JJJJ1231` um ein Jahr weiterschieben |
 | `jumomind` oder `mymuell` | Jumomind/MyMüll: den Parameter `year=` oder eine Jahreszahl am Ende des Pfads hochzählen |
 | `abfallkalender` | ATURIS AbfallKalenderSystem: den Parameter `jahr=`, `year=` oder `kalenderjahr=` hochzählen; ohne ihn wie „allgemein“ |
 | alles andere | allgemein: steht das laufende oder das vergangene Jahr **genau einmal** im Link, wird es hochgezählt; sonst geschieht nichts |
 
 Übernommen wird ein neuer Link nur, wenn er einen Kalender mit mindestens einem
-künftigen Termin liefert. Steht kein Jahr im Link, bleibt er in der Regel gültig,
-und es ist nichts zu erneuern. Misslingt die Erneuerung, steht es im Protokoll
-und – mit dem Haken „Warnungen in den LoxBerry-Meldebereich legen“ – im
-LoxBerry-Meldebereich; dann einen frischen
-Link beim Entsorger holen.
+künftigen Termin liefert. Seine Termine gelten sofort neben denen des laufenden
+Jahres, umgestellt wird der Link nach dem letzten Termin des alten Jahres. Steht kein Jahr im Link, bleibt er in der Regel gültig,
+und es ist nichts zu erneuern. Misslingt die Erneuerung, steht der Grund bei der Warnung im Reiter
+*Einstellungen*, im Protokoll und – mit dem Haken „Warnungen in den LoxBerry-Meldebereich legen“ – im
+LoxBerry-Meldebereich; das Plugin versucht es alle sechs Stunden weiter. Wer den Link fürs neue Jahr
+selbst einträgt, wartet damit bis nach dem letzten Termin des laufenden Jahres, sonst fallen dessen
+restliche Termine weg.
 
 ## Datenschutz
 
 Es sind **keine persönlichen Daten** im Plugin enthalten. Die Adresse steckt
-ausschließlich in der lokal gespeicherten iCal-Adresse
-(`config/plugins/awmabfuhr/awm.json`); beim AWM enthält sie Straße und
-Hausnummer. Externe Verbindungen gibt es nur zum konfigurierten
-Kalender-Server. Beim Deinstallieren werden auch die Sicherungskopien neben
+in der lokal gespeicherten iCal-Adresse
+(`config/plugins/awmabfuhr/awm.json`), beim AWM mit Straße und
+Hausnummer, und – falls ausgefüllt – im Feld der Gelben Tonne in derselben Datei. Externe Verbindungen gibt es nur zum konfigurierten
+Kalender-Server. Ist die Gelbe Tonne München eingeschaltet, kommen
+`gelbe-tonne-muenchen-ost.de` und `rmg-gmbh.de` dazu; von dort werden die
+vollständigen Verzeichnisse geladen, die Anschrift geht nicht hinaus. Beim Deinstallieren werden auch die Sicherungskopien neben
 dem Plugin-Ordner entfernt — sie enthalten dieselbe Adresse und das
 Aktionstoken.
 
