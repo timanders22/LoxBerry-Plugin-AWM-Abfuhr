@@ -62,6 +62,8 @@
  * viel.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen();
 require_once __DIR__ . '/awm_lib.php';
 
 /* Gruppe 18 (1.4.26; Entscheidung Abfuhrkalender 2, Entwurf 3.3): der HTTP-Weg nur mit endpunkt_ein = 1 - vor jeder
@@ -113,6 +115,14 @@ if (isset($_GET['refresh']) && (string) $_GET['refresh'] !== '0') {
         awm_log_if_changed('refresh_abgelehnt',
             'Abruf ueber ?refresh=1 ohne gueltiges Token abgelehnt (' . date('Y-m-d H') . ' Uhr).');
     }
+}
+
+if ($awm_refresh) {
+    $awm_bremse = awm_sofortabruf_warte($cal) > 0;
+    register_shutdown_function(function () use ($cal, $awm_bremse) {
+        $s = awm_fetchstand($cal);
+        schaubild_band_merken('http', ($cal > 1 ? $cal . '/' : '') . 'abrufen', '1', !$awm_bremse && !empty($s['ok']), $awm_bremse ? 'GEBREMST' : (string) $s['grund']);
+    });
 }
 
 /* ---------- Kalender zum Abonnieren ----------
@@ -213,6 +223,8 @@ foreach (array('say' => 'SAY', 'ptest' => 'PTEST', 'ack' => 'ACK', 'renew' => 'R
         awm_token_abweisen($awm_k);
     }
     $awm_r = awm_aktion($awm_a, $cal, 'http');
+    $awm_b = array('say' => 'ansage', 'ptest' => 'testpush', 'ack' => 'tonne_draussen', 'renew' => 'erneuern');
+    schaubild_band_merken('http', ($cal > 1 && in_array($awm_a, array('say', 'renew'), true) ? $cal . '/' : '') . $awm_b[$awm_a], '1', $awm_r['ok'], $awm_r['grund']);
     if ($awm_r['http'] !== 200) {
         http_response_code($awm_r['http']);
     }

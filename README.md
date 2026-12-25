@@ -23,6 +23,15 @@ Der Name „AWM“ steht noch im Plugin-Ordner und in den Adressen
 Dateinamen. Sie gelten für jeden Entsorger gleich und bleiben, damit eingerichtete
 Anlagen weiterlaufen.
 
+## Neu in 1.4.49
+
+- **Neuer Reiter „Schaubild“:** Er zeigt die nächste Abfuhr je Tonne, die nächsten vier Wochen als Zeitleiste mit verschobenen und gestrichenen Tagen und je Kalender, wie weit die Daten reichen. Quittieren, Ansage, Test-Pushnachricht und Abruf lassen sich dort bedienen; das ist ab Werk gesperrt. Der Probelauf zeigt, was gesendet würde, und darunter stehen die letzten 20 Befehle.
+- **Berichtigt – ungültige Angaben zur Sprachausgabe:** Steht in der Konfigurationsdatei ein ungültiger Wert (etwa der Port 0 nach einer Bearbeitung von Hand), gilt die Ansage als ausgeschaltet. Bisher arbeitete das Plugin mit dem ungültigen Wert weiter. Der Reiter *Test* nennt den Grund.
+- Das Entfernungsskript erkennt das LoxBerry-Verzeichnis nur noch an, wenn darin `config/system/general.json` liegt.
+- Beschriftungen sind mit ihrem Eingabefeld verbunden: Ein Klick auf den Text setzt den Cursor in das Feld, und ein Vorleseprogramm nennt es.
+- Kommt ein Eingabewert als Liste statt als Text, antwortet das Plugin mit „400“ und einer Erklärung statt mit einer PHP-Meldung.
+- Reiter *Test*: Ist ein Eintrag der Sprachausgabe ungültig, nennt die Prüfzeile ihn samt Grund. Bisher stand dort nur, dass die Ansage aus ist.
+
 ## Neu in 1.4.48
 
 - **Kalender löschen:** Im Reiter *Einstellungen* gibt es den Abschnitt „Kalender löschen“. Er entfernt einen Kalender mit Adresse oder Datei, Zuordnungsregeln und eigenen Terminen. Bisher ließ sich nur die Adresse leeren; ein hochgeladener Kalender blieb für immer stehen. Kalender dahinter rücken auf und bekommen eine neue Nummer; das Plugin nennt sie, damit Adressen und MQTT-Themen in Loxone angepasst werden können.

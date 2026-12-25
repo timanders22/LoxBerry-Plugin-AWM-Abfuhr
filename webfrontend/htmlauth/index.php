@@ -16,6 +16,10 @@
  * Kompatibel mit PHP 7.4 und PHP 8.x (LoxBerry 3.x/4.x).
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen(array('bin_art' => 1, 'bin_titel' => 1, 'bin_tonne' => 1, 'cal_ansage' => 1, 'cal_name' => 1, 'cal_url' => 1,
+    'cal_zonen' => 1, 'term_datum' => 1, 'term_text' => 1, 'term_tonne' => 1, 'tts_ziel_art' => 1, 'tts_ziel_ein' => 1,
+    'tts_ziel_laut' => 1, 'tts_ziel_loeschen' => 1, 'tts_ziel_sprache' => 1, 'tts_ziel_wo' => 1));
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 /* Fehler NICHT in die Seite schreiben, sondern ins Protokoll.
  *
@@ -264,7 +268,7 @@ $aw_ein = null;
 
 /* Die Reiterliste steht genau EINMAL - ausgeschrieben, damit die
  * Hausstandard-Pruefung sie als Literal findet. */
-$aw_reiter = array('tab-settings', 'tab-mqtt', 'tab-loxone', 'tab-test', 'tab-log');
+$aw_reiter = array('tab-settings', 'tab-schaubild', 'tab-mqtt', 'tab-loxone', 'tab-test', 'tab-log');
 $aw_tab = 'tab-settings';
 if (isset($_POST['activetab']) && in_array((string) $_POST['activetab'], $aw_reiter, true)) {
     $aw_tab = (string) $_POST['activetab'];
@@ -325,6 +329,16 @@ if ($aw_post && !aw_formtoken_ok($aw_cfg_roh)) {
  * Reihenfolge: Bibliothek, Konfiguration, Wachposten, Reiterwahl,
  * ALLE Handler samt Downloads, dann erst lbheader(), dann HTML.
  * ================================================================== */
+$aw_sb = require __DIR__ . '/schaubild_linie.php';
+function aw_schaubild_felder()
+{
+    return '<input data-role="none" type="hidden" name="formtoken" value="' . aw_e(aw_formtoken(awm_config())) . '"><input data-role="none" type="hidden" name="activetab" value="tab-schaubild">';
+}
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['schaubild'])) {
+    if ($aw_sperre) { awm_sperre_frei($aw_sperre); $aw_sperre = false; }
+    schaubild_abruf($aw_sb, aw_schaubild_felder());
+}
+
 /* ---------- Gruppe 18 (1.4.26; N7, E11): lesende Ansichten hinter der LoxBerry-Anmeldung ----------
  * Zeile, JSON, Text, ICS und Debug aus awm_ansicht() - derselben Funktion wie awm.php, ohne erzwungenen Abruf und
  * unabhaengig vom Schalter endpunkt_ein. Eine Neuinstallation (HTTP-Weg aus) sieht so die Terminansicht, auf die die
@@ -1042,6 +1056,12 @@ if ($aw_post && isset($_POST['awm_zurueck'])) {
 
 if ($aw_sperre) { awm_sperre_frei($aw_sperre); }     // C9: nach den Handlern
 
+if ($aw_post && isset($_POST['action']) && $_POST['action'] === 'schaubild') {
+    list($aw_sb_ok, $aw_sb_satz) = schaubild_absenden($aw_sb, $_POST);
+    if ($aw_sb_ok) { $aw_hinweise[] = $aw_sb_satz; } else { $aw_fehler[] = $aw_sb_satz; }
+    $aw_tab = 'tab-schaubild';
+}
+
 /* ---------- Testansage (Nr. 36 b, Stufe 2) ----------
  * Ein fester Satz (ansage_testansage(), aus der Sprachdatei) mit den GESPEICHERTEN
  * Einstellungen, fuer jede Ausgabeart. Bis 1.4.20 war die Testansage ein Verweis auf
@@ -1222,7 +1242,14 @@ if ($aw_frame) {
 .sm-pre { background: #f4f4f4; border: 1px solid #ccc; padding: 10px; font-size: 0.85em;
     overflow: auto; margin: 8px 0; }
 .sm-knopfreihe { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 4px; align-items: stretch; }
-.sm-knopfreihe form { margin: 0; display: flex; }
+.sm-knopfreihe form { margin: 0; display: flex; flex-wrap: wrap; gap: 10px; max-width: 100%; }
+.sm-knopfreihe form > label, .sm-knopfreihe form > input { align-self: center; }
+@media (max-width: 640px) {
+    .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn { min-width: 0; max-width: 100%; box-sizing: border-box; white-space: normal; flex-shrink: 1; }
+    .sm-wrap select[data-role], .sm-wrap textarea[data-role], .sm-wrap input[data-role] { max-width: 100%; box-sizing: border-box; }
+    .sm-wrap label { white-space: normal; }
+    .sm-wrap code, .sm-wrap .sm-mono { overflow-wrap: anywhere; }
+}
 .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn {
     flex: 0 0 auto; min-width: 250px; text-align: center; display: inline-flex;
     align-items: center; justify-content: center; line-height: 1.25;
@@ -1363,6 +1390,8 @@ if ($aw_frame) {
 <div class="sm-tabs">
 	<a class="sm-tab<?= $aw_tab === 'tab-settings' ? ' sm-active' : '' ?>" data-ziel="tab-settings"
 	   href="index.php?form=settings"><?= aw_t('REITER.EINSTELLUNGEN') ?></a>
+	<a class="sm-tab<?= $aw_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" data-ziel="tab-schaubild"
+	   href="index.php?form=schaubild"><?= aw_t('SCHAUBILD.REITER') ?></a>
 	<a class="sm-tab<?= $aw_tab === 'tab-mqtt' ? ' sm-active' : '' ?>" data-ziel="tab-mqtt"
 	   href="index.php?form=mqtt">MQTT</a>
 	<a class="sm-tab<?= $aw_tab === 'tab-loxone' ? ' sm-active' : '' ?>" data-ziel="tab-loxone"
@@ -1792,6 +1821,12 @@ if ($aw_altw) {
 </div>
 </div>
 
+<!-- ================= Reiter: Schaubild ================= -->
+<div class="sm-seite<?= $aw_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" id="tab-schaubild">
+<h2><?= aw_t('SCHAUBILD.REITER') ?></h2>
+<?= schaubild_reiter_html($aw_sb, aw_schaubild_felder()) ?>
+</div>
+
 <!-- ================= Reiter: MQTT ================= -->
 <div class="sm-seite<?= $aw_tab === 'tab-mqtt' ? ' sm-active' : '' ?>" id="tab-mqtt">
 <form action="index.php" method="post">
@@ -2148,6 +2183,8 @@ $aw_pflicht[] = awm_pruef_v2_haken($aw_cfg);   // Nachtwelle N5 (1.4.27): Gatewa
 $aw_hb = awm_pruef_praefix_haus($aw_cfg);
 $aw_pflicht[] = array($aw_hb[0] === 1 ? 'ok' : ($aw_hb[0] === 0 ? 'fehl' : 'hinweis'),
                       awm_t('HAUSBEREICH.F_TEST') . ' ' . $aw_hb[1]);
+list($aw_sb_ok, $aw_sb_satz) = schaubild_pruefzeile($aw_sb);
+$aw_pflicht[] = array($aw_sb_ok ? 'ok' : 'fehl', awm_t('SCHAUBILD.PRUEFUNG') . ' ' . $aw_sb_satz);
 $aw_ph = 0;
 foreach ($aw_pflicht as $aw_z) {
     if ($aw_z[0] === 'hinweis') { $aw_ph++; continue; }
@@ -2342,6 +2379,7 @@ if (class_exists('LBWeb', false) && method_exists('LBWeb', 'loglist_html')) {
     });
 })();
 </script>
+<script src="beschriftung.js?v=<?= (int) @filemtime(__DIR__ . '/beschriftung.js') ?>" defer></script>
 <?php
 if ($aw_frame) {
     LBWeb::lbfooter();

@@ -91,6 +91,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
  * Dateien und die Meldungen kommen von dort; die Beschreibung dieser Linie steht in
  * awm_sicherung_beschreibung(). Liegt neben dieser Datei und schuetzt sich gegen doppeltes Laden. */
 require_once __DIR__ . '/sicherung.php';
+require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 1.4.44, Regeln/07)
 
 
@@ -305,6 +306,7 @@ function awm_config_vorgaben()
         'ansage_tafel_ein' => 1,
         'ansage_tafel_namen' => '',
         'meldung' => meld_vorgaben(awm_meld_anlaesse(), awm_meld_haken_vorgabe()),     // 1.4.44: Meldungen an SignalBot, ab Werk aus
+        'schaubild' => schaubild_vorgaben(),
     );
 }
 
@@ -441,6 +443,9 @@ function awm_wert_pruefen($schluessel, $wert)
     if ($schluessel === 'meldung') {     // 1.4.44: Block der Meldungen an SignalBot (gemeinsames Modul meldung.php)
         $f = meld_block_pruefen($wert, awm_meld_anlaesse());
         return $f ? meld_beanstandung_text($f[0], awm_meld_k()) : '';
+    }
+    if ($schluessel === 'schaubild') {
+        return implode(' ', array_map(function ($x) { return schaubild_t($x, array('t' => 'awm_t')); }, schaubild_block_pruefen($wert)));
     }
     if (is_array($wert) && !in_array($schluessel, array('cals', 'notify', 'tts', 'ruhe', 'ansage'), true)) {
         return awm_t_oder('PRUEF.G_LISTE', 'muss ein einzelner Wert sein, keine Liste');
@@ -4241,48 +4246,6 @@ function awm_ansage_regeln($cfg = null)
     return $p === null ? ansage_regeln_vorgaben() : $p;
 }
 
-/** Die Warteliste unter einer Dateisperre aendern: $fn(Liste) -> array(neue Liste, Ergebnis). */
-function awm_ansage_warte($fn)
-{
-    $d = awm_paths()['datadir'];
-    if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $f = $d . '/ansage_warte.json';
-    $h = @fopen($f, 'c+');
-    if ($h === false) { return null; }
-    if (!flock($h, LOCK_EX)) { fclose($h); return null; }
-    $alt = json_decode((string) stream_get_contents($h), true);
-    list($neu, $erg) = call_user_func($fn, is_array($alt) ? $alt : array());
-    rewind($h);
-    ftruncate($h, 0);
-    fwrite($h, (string) json_encode($neu));
-    fflush($h);
-    flock($h, LOCK_UN);
-    fclose($h);
-    @chmod($f, 0600);
-    return $erg;
-}
-
-/**
- * Anlaesse hinlegen und den Sender starten; wartet auf nichts. $l: Eintraege fuer ansage_regel_sprechen() (schluessel, text, dringend,
- * sperre_min, nur_nach). Die Schale schliesst vor dem exec jede Deskriptor-Nummer ueber 2, sonst erbte der Sender die Sperren des Rufers.
- */
-function awm_ansage_legen(array $l, $jetzt = null)
-{
-    if (!$l) { return 'nichts'; }
-    $jetzt = $jetzt === null ? time() : (int) $jetzt;
-    awm_ansage_warte(function ($alt) use ($l, $jetzt) {
-        foreach ($l as $e) { $alt[] = $e + array('zeit' => $jetzt); }
-        return array(array_slice($alt, -50), null);
-    });
-    $php = (defined('PHP_BINARY') && PHP_BINARY !== '' && is_executable(PHP_BINARY) && stripos(basename(PHP_BINARY), 'php') === 0 && stripos(basename(PHP_BINARY), 'fpm') === false) ? PHP_BINARY : 'php';
-    $befehl = 'for f in /proc/$$/fd/*; do n=${f##*/}; [ "$n" -gt 2 ] 2>/dev/null && eval "exec $n>&-"; done; '
-            . 'exec ' . escapeshellarg($php) . ' -r ' . escapeshellarg('chdir(dirname($argv[1])); $_SERVER["SCRIPT_FILENAME"] = $_SERVER["PHP_SELF"] = $argv[1]; require $argv[1]; awm_ansage_senden();') . ' -- ' . escapeshellarg(__FILE__);
-    $aus = array();
-    $rc = 1;
-    @exec('bash -c ' . escapeshellarg($befehl) . ' </dev/null >/dev/null 2>&1 &', $aus, $rc);
-    return $rc === 0 ? 'gestartet' : 'kein_start';
-}
-
 /** Das Sprechtoken aus Alexa-NG und Chromecast4lox uebernehmen (Stamm 1.3.1). Schreibt NUR bei einer Aenderung, nennt nie das Token. */
 function awm_ansage_token_pflegen($cfg = null)
 {
@@ -4378,54 +4341,18 @@ function awm_ansage_direkt($text, array $e = array(), $tts = null)
     return ansage_sprechen((string) $text, $t, $k);
 }
 
-/**
- * Der Sender: eigene Sperre, nimmt die Warteliste und spricht nach den Regeln. "aus" und "kein Ziel eingerichtet" hinterlassen keine Zeile;
- * ein gescheitertes Ziel genau eine je Aenderung (ab Werk EIN darf kein Protokoll vollaufen). Text und Token stehen nie im Protokoll.
- */
-function awm_ansage_senden($jetzt = null)
-{
-    $d = awm_paths()['datadir'];
-    if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $fh = @fopen($d . '/ansage_senden.lock', 'c');
-    if ($fh === false || !flock($fh, LOCK_EX | LOCK_NB)) { return 'laeuft'; }
-    $erg = 'nichts';
-    $l = awm_ansage_warte(function ($alt) { return array(array(), $alt); });
-    $jetzt = $jetzt === null ? time() : (int) $jetzt;
-    $frisch = array();
-    foreach (is_array($l) ? $l : array() as $e) {
-        if (is_array($e) && isset($e['zeit']) && $jetzt - (int) $e['zeit'] <= AWM_ANSAGE_HOECHSTALTER) { $frisch[] = $e; }
-    }
-    if ($frisch) {
-        $conf = awm_config();
-        awm_ansage_token_pflegen($conf);
-        $conf = awm_config();
-        $a = ansage_regel_sprechen($frisch, awm_tts($conf), awm_ansage_regeln($conf), awm_ansage_k());
-        $erg = $a['regel'] !== '' ? $a['regel'] : 'gesprochen';
-        if ($a['r'] !== null) {
-            $merk = $d . '/ansage_lage.txt';
-            $lage = $a['r']['stand'] === 1 ? 'gesprochen' : ansage_kurz($a['r']);
-            if ($a['r']['stand'] === 1 || (string) @file_get_contents($merk) !== $lage) { awm_log('Ansage: ' . ansage_regel_kurz($a)); }
-            @file_put_contents($merk, $lage);
-        } elseif ($a['regel'] !== 'AUS' && $a['regel'] !== 'KEIN_ZIEL') {
-            awm_log('Ansage entfaellt: ' . ansage_regel_kurz($a));
-        }
-    }
-    flock($fh, LOCK_UN);
-    fclose($fh);
-    return $erg;
-}
-
 /** Der Block tts (1.4.28: fuer die Bausteine aus dem Stamm). */
 function awm_tts($c = null)
 {
     if ($c === null) { $c = awm_config(); }
-    return $c['tts'];
+    list($t) = ansage_unbekannte_verwerfen(is_array($c['tts']) ? $c['tts'] : array());
+    return ansage_block_oder_aus($t + array('mode' => 'musicserver'), awm_ansage_modi());
 }
 
 function awm_say($text, $zonen = '') {
     $cfg = awm_config();
     awm_ansage_token_pflegen($cfg);
-    $tts = $cfg['tts'];
+    $tts = awm_tts($cfg);
     if (trim((string) $zonen) !== '') {
         $tts['zones'] = trim((string) $zonen);
     }
@@ -4444,6 +4371,9 @@ function awm_say($text, $zonen = '') {
 function awm_pruef_ansage(array $cfg, $offen)
 {
     $tts = (isset($cfg['tts']) && is_array($cfg['tts'])) ? $cfg['tts'] : array();
+    $lage = ansage_block_pruefen($tts, awm_ansage_modi());
+    if ($lage['block'] === null) { return array('fehl', sprintf(awm_t('TTS.P_ANSAGE'), ansage_block_zeile($lage, awm_ansage_k()))); }
+    $tts = $lage['block'];
     $mode = (isset($tts['mode']) && is_string($tts['mode'])) ? $tts['mode'] : '';
     $unbekannt = !in_array($mode, awm_ansage_modi(), true);
     $adresse = in_array($mode, array('musicserver', 'ms4h', 'custom'), true) && (string) ansage_tts_url('-', $tts) !== '';
@@ -7487,6 +7417,7 @@ function awm_sicherung_beschreibung(&$gruende = null)
         'ruhe'   => sicherung_block(array('urlaub', 'nachts', 'von', 'bis', 'bis_datum', 'frei')),
         'ansage' => sicherung_block(array('vorlage', 'vorlage2')),
         'meldung' => meld_sicherung_knoten(awm_meld_anlaesse(), awm_meld_k()),     // 1.4.44
+        'schaubild' => schaubild_sicherung_knoten(array('t' => 'awm_t')),
     );
     /* Gruppe 1/18 (1.4.25/1.4.26): ein Spaetschluessel, den eine Sicherung einer frueheren Fassung nicht kennt,
      * behaelt beim Zurueckspielen den geltenden Wert - bis 1.4.36 in awm_sicherung_spaet_behalten(). */
