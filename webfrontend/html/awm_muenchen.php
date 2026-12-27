@@ -798,10 +798,16 @@ function awm_gelb_abrufen($cal = 1)
     awm_log('Gelbe Tonne, Kalender ' . (int) $cal . ': ' . ($s['grund'] === '' ? $s['gebiet'] . ', ' . count($tage) . ' Termine. ' : '') . awm_gelb_text($s));
     if ($endet) {
         awm_gelb_melden($cal, $s, 'gelbende');
-    } elseif ($s['grund'] !== '' && ($s['fehler'] >= 3 || !in_array($s['grund'], array('NETZ', 'SCHREIBEN'), true))) {
+    } elseif (awm_gelb_meldenswert($s)) {
         awm_gelb_melden($cal, $s, 'gelb');
     }
     return $s;
+}
+
+/** Ein einzelner Fehlschlag am Netz oder beim Schreiben ist noch keine Meldung (auch Healthcheck). */
+function awm_gelb_meldenswert(array $s)
+{
+    return $s['grund'] !== '' && ($s['fehler'] >= 3 || !in_array($s['grund'], array('NETZ', 'SCHREIBEN'), true));
 }
 
 function awm_gelb_endet(array $s, $tage)

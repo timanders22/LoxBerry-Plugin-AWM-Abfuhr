@@ -100,6 +100,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
 require_once __DIR__ . '/sicherung.php';
 require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 1.4.44, Regeln/07)
+require_once __DIR__ . '/gesund.php';
 
 
 /* Den LoxBerry-Wurzelordner ohne festen Systempfad bestimmen.
@@ -743,6 +744,12 @@ function awm_config($anlegen = false) {
                 $zweit = json_decode(trim((string) @file_get_contents($p['backup'])), true);
                 if (is_array($zweit)) {
                     $cfg = $zweit;
+                    if ($anlegen && awm_zweitschrift_hat_inhalt($p['backup'])
+                            && awm_datei_kopieren($p['config'], $p['config'] . '.kaputt', 0600)
+                            && awm_datei_kopieren($p['backup'], $p['config'], 0600)) {
+                        awm_log('Die unlesbare Konfigurationsdatei liegt als ' . basename($p['config'])
+                            . '.kaputt daneben, die Einstellungen kamen aus der Zweitschrift.');
+                    }
                 } else {
                     awm_log_if_changed('zweitschrift_unlesbar', 'Auch die Zweitschrift ist '
                         . 'unlesbar - es gelten die Vorgaben (' . date('Y-m-d H') . ' Uhr).');
@@ -943,9 +950,17 @@ function awm_cal($n) {
     return isset($cals[$n]) ? $cals[$n] : null;
 }
 
+/** Healthcheck: nichts anlegen und nichts protokollieren. */
+function awm_nur_lesen($an = null)
+{
+    static $ro = false;
+    if ($an !== null) { $ro = (bool) $an; }
+    return $ro;
+}
+
 function awm_tmpdir() {
     $p = awm_paths();
-    if (!is_dir($p['tmp'])) {
+    if (!is_dir($p['tmp']) && !awm_nur_lesen()) {
         @mkdir($p['tmp'], 0775, true);
     }
     return $p['tmp'];
@@ -953,7 +968,7 @@ function awm_tmpdir() {
 
 function awm_datadir() {
     $p = awm_paths();
-    if (!is_dir($p['datadir'])) {
+    if (!is_dir($p['datadir']) && !awm_nur_lesen()) {
         @mkdir($p['datadir'], 0775, true);
     }
     return $p['datadir'];
@@ -1054,6 +1069,7 @@ function awm_json_schreiben($pfad, $daten, $rechte = 0664, $huebsch = false, $pr
 /* ---------------- Protokoll ---------------- */
 
 function awm_log($msg) {
+    if (awm_nur_lesen()) { return; }
     $p = awm_paths();
     $f = $p['log'];
     $dir = dirname($f);
@@ -1071,6 +1087,7 @@ function awm_log($msg) {
 }
 
 function awm_log_if_changed($key, $line) {
+    if (awm_nur_lesen()) { return; }
     $f = awm_tmpdir() . '/last_' . $key . '.txt';
     $prev = is_file($f) ? (string) file_get_contents($f) : '';
     if ($line !== $prev) {
@@ -5867,7 +5884,7 @@ function awm_mqtt_gateway_autostart() {
     if (!is_file($gj)) { return null; }
     $d = json_decode((string) @file_get_contents($gj), true);
     if (!is_array($d) || !isset($d['Mqtt'])) { return null; }
-    return !empty($d['Mqtt']['Gatewayautostart']);
+    return gesund_autostart(isset($d['Mqtt']['Gatewayautostart']) ? $d['Mqtt']['Gatewayautostart'] : null);
 }
 
 function awm_host() {
@@ -6107,36 +6124,10 @@ function awm_mqtt_hakenliste($cal = 1)
     return $aus;
 }
 
-/**
- * Nachtwelle N5 (1.4.27): die angehakten Datenpunkte aus config/system/subscriptions.json des MQTT-Gateways V2
- * (Subscriptions[].Id je Thema, Noncached; Form wie Govee gv_mqtt_v2_haken_lage(), MGiSmart mg_v2_abos()). Rein.
- * Rueckgabe array(Thema => Noncached bool), null = keine JSON-Daten; ohne Liste in der Datei: leer (nichts angehakt).
- */
+/** Die angehakten Themen des MQTT-Gateways V2 (gesund.php): Thema => Noncached, null = nicht lesbar. */
 function awm_mqtt_v2_abos($daten)
 {
-    if (!is_array($daten)) { return null; }
-    $liste = array();
-    foreach (array('Subscriptions', 'subscriptions') as $s) {
-        if (isset($daten[$s]) && is_array($daten[$s])) { $liste = $daten[$s]; break; }
-    }
-    $abo = array();
-    foreach ($liste as $e) {
-        if (!is_array($e)) { continue; }
-        $id = '';
-        foreach (array('Id', 'id', 'Topic', 'topic') as $k) {
-            if (isset($e[$k]) && is_string($e[$k])) { $id = trim($e[$k]); break; }
-        }
-        if ($id === '') { continue; }
-        $nc = false;
-        foreach (array('Noncached', 'noncached') as $k) {
-            if (isset($e[$k]) && is_scalar($e[$k])) {
-                $nc = ($e[$k] === true || in_array(strtolower(trim((string) $e[$k])), array('1', 'true', 'yes', 'on'), true));
-                break;
-            }
-        }
-        $abo[$id] = !empty($abo[$id]) || $nc;
-    }
-    return $abo;
+    return gesund_abos($daten);
 }
 
 /** Nachtwelle N5 (1.4.27): eine Themenliste fuer die Pruefzeile kuerzen - hoechstens $n Eintraege, dann "... (+k)";
@@ -6147,41 +6138,13 @@ function awm_mqtt_v2_kurz(array $l, $n = 8)
     return implode(', ', array_slice($l, 0, $n)) . (count($l) > $n ? ' … (+' . (count($l) - $n) . ')' : '');
 }
 
-/**
- * Nachtwelle N5 (1.4.27): Soll gegen Ist (Rein). Soll ist die Hakenliste awm_mqtt_hakenliste(1) - dieselbe Liste, die der Reiter "Einbindung in Loxone", Schritt 2 zeigt,
- * mit den Textthemen, die dort stehen (sie haben einen Texteingang; ohne Haken kaemen sie unter V2 nie an). Fehlt ein
- * Thema in den Abos, steht es in fehlt[]; braucht es "Noncached" und hat es nicht, steht es in ohne_nc[].
- * Traegt ein Datenpunkt ohne Noncached-Bedarf "Noncached", steht er in nc_zuviel[] und ist ein Fehler
- * (Hausform wie MGiSmart 1.1.28 mg_v2_haken_abgleich(), Vereinheitlichung 29.10.2026). Je Eintrag $soll:
- * array(thema voll, noncached bool).
- * Rueckgabe array(ok bool, fehlt[], ohne_nc[], angehakt, soll, davon Noncached, nc_zuviel[]).
- */
-function awm_mqtt_v2_abgleich(array $soll, array $abo)
-{
-    $fehlt = array();
-    $ohne = array();
-    $zuviel = array();
-    $da = 0;
-    $n = 0;
-    $nc = 0;
-    foreach ($soll as $e) {
-        $n++;
-        if ($e[1]) { $nc++; }
-        if (!array_key_exists($e[0], $abo)) { $fehlt[] = $e[0]; continue; }
-        $da++;
-        if ($e[1] && !$abo[$e[0]]) { $ohne[] = $e[0]; }
-        elseif (!$e[1] && $abo[$e[0]]) { $zuviel[] = $e[0]; }
-    }
-    return array(!$fehlt && !$ohne && !$zuviel, $fehlt, $ohne, $da, $n, $nc, $zuviel);
-}
-
-/** Nachtwelle N5 (1.4.27): die Hakenliste (awm_mqtt_hakenliste(1), EINE Quelle mit dem Reiter Einbindung) als Soll-
- *  Liste des V2-Abgleichs: array(thema voll, noncached). */
+/** Die Hakenliste (awm_mqtt_hakenliste(1), EINE Quelle mit dem Reiter Einbindung) als Soll-Liste fuer
+ *  gesund_haken_abgleich(). */
 function awm_mqtt_v2_soll()
 {
     $aus = array();
     foreach (awm_mqtt_hakenliste(1) as $h) {
-        $aus[] = array($h[0], $h[4] === 'N');
+        $aus[] = array('thema' => $h[0], 'name' => $h[0], 'noncached' => $h[4] === 'N');
     }
     return $aus;
 }
@@ -6205,9 +6168,10 @@ function awm_pruef_v2_haken($cfg = null)
     if ($abo === null) {
         return array('hinweis', sprintf(awm_t('TEST.V2_UNKLAR_DATEI'), 'config/system/subscriptions.json'));
     }
-    list($ok, $fehlt, $ohne, $da, $soll, $nc, $zuviel) = awm_mqtt_v2_abgleich(awm_mqtt_v2_soll(), $abo);
-    if ($soll === 0) { return array('hinweis', awm_t('TEST.V2_LEER')); }   // leere Hakenliste: kein Urteil
-    if ($ok) { return array('ok', sprintf(awm_t('TEST.V2_OK'), $soll, $nc)); }
+    $liste = awm_mqtt_v2_soll();
+    if (!$liste) { return array('hinweis', awm_t('TEST.V2_LEER')); }   // leere Hakenliste: kein Urteil
+    list($ok, $fehlt, $ohne, $zuviel, $da, $soll) = gesund_haken_abgleich($liste, $abo);
+    if ($ok === 1) { return array('ok', sprintf(awm_t('TEST.V2_OK'), $soll, count(array_filter(array_column($liste, 'noncached'))))); }
     return array('fehl', sprintf(awm_t('TEST.V2_FEHLT'), $da, $soll, awm_mqtt_v2_kurz($fehlt), awm_mqtt_v2_kurz($ohne))
         . ($zuviel ? ' ' . sprintf(awm_t('TEST.V2_NC_ZUVIEL'), awm_mqtt_v2_kurz($zuviel)) : ''));
 }
@@ -8219,5 +8183,77 @@ function awm_meld_form_html($cfg = null)
     $o[] = '<div class="sm-knopfreihe"><button data-role="none" class="sm-btn sm-b-aktion" type="submit" name="meld_test" value="1">'
          . $e(meld_t('K_TEST', $k)) . '</button></div>';
     return implode("\n", $o) . "\n";
+}
+
+/* ---------- Healthcheck (gesund.php) ---------- */
+
+/** Ein Kalender: Befund oder null. Frist des Abrufs: awm_daten_zu_alt(). $st: Zustand des letzten Minutenlaufs. */
+function awm_gesund_kalender($n, array $c, array $st, array $cfg)
+{
+    $alter = gesund_dateialter(awm_icsfile($n));
+    if ($alter < 0 || (isset($st['ereignisse']) && !$st['ereignisse'])) {
+        return array(4, sprintf(awm_t('GESUND.KEINE_TERMINE'), $c['name']));
+    }
+    if (awm_daten_fremde_adresse($n)) { return array(4, sprintf(awm_t('GESUND.ADRESSE'), $c['name'])); }
+    if (awm_daten_zu_alt($n, (int) ($alter / 3600), $cfg)) {
+        $satz = sprintf(awm_t('GESUND.ALT'), $c['name'], gesund_dauer($alter));
+        $lief = gesund_laufzeit();
+        return $lief >= 0 && $lief <= 3600 ? array(6, gesund_t('HOCHFAHREN', gesund_dauer($lief), $satz)) : array(3, $satz);
+    }
+    if (!empty($st['warnung']) && $st['letzter'] !== '') {
+        $rest = awm_tagnummer($st['letzter']) - awm_tagnummer(date('Ymd'));
+        $tag = date('d.m.Y', (int) strtotime($st['letzter']));
+        return $rest < 0 ? array(3, sprintf(awm_t('GESUND.ZU_ENDE'), $c['name'], $tag))
+            : array($rest < 7 ? 4 : 6, sprintf(awm_t('GESUND.ENDET'), $c['name'], $tag));
+    }
+    $s = awm_fetchstand($n);
+    if ($c['url'] !== '' && empty($s['ok']) && (int) $s['fehler'] * AWM_WIEDERHOLUNG >= 86400) {
+        return array(4, sprintf(awm_t('GESUND.ABRUF'), $c['name'], (int) $s['fehler']));
+    }
+    return null;
+}
+
+/** Die Fakten fuer den Healthcheck. Solange ein Kalender gilt, ist ein anderer hoechstens eine Warnung. */
+function awm_gesund_lage()
+{
+    $p = awm_paths();
+    $cfg = awm_config(false);
+    $cals = awm_cals_aus($cfg);
+    $aus = array('bereit' => (bool) $cals, 'befunde' => array());
+    if (!$cals) {
+        $aus['befunde'][] = gesund_b_einrichten();
+        return $aus;
+    }
+    $je = array();
+    $alter = -1;
+    $naechste = array();
+    foreach ($cals as $n => $c) {
+        $st = gesund_json(awm_tmpdir() . '/state_' . $n . '.json');
+        $st = is_array($st) ? $st : array();
+        $je[$n] = awm_gesund_kalender($n, $c, $st, $cfg);
+        if ($c['url'] !== '') { $alter = max($alter, gesund_dateialter(awm_icsfile($n))); }
+        if (!empty($st['next']['datum'])) { $naechste[] = (string) $st['next']['datum']; }
+        $g = awm_gelb_stand($n);
+        if (awm_gelb_angabe($n) !== null && awm_gelb_meldenswert($g)) {
+            $aus['befunde'][] = array(4, sprintf(awm_t('GELB.MELDUNG'), $c['name'], awm_gelb_text($g)));
+        }
+    }
+    $drei = array_filter($je, function ($b) { return $b !== null && $b[0] === 3; });
+    foreach ($je as $b) {
+        if ($b !== null) { $aus['befunde'][] = array($b[0] === 3 && count($drei) < count($je) ? 4 : $b[0], $b[1]); }
+    }
+    $haus = array_filter(awm_haus_testzeilen($cfg), function ($z) { return $z[0] === 'fehl'; });
+    array_unshift($aus['befunde'], gesund_b_alter('LAUF', gesund_dateialter(awm_tmpdir() . '/zaehler.txt'), 900));
+    $aus['befunde'][] = gesund_b_rechte($p['config']);
+    if ($haus) { $aus['befunde'][] = array(gesund_hochfahren('') === null ? 4 : 6, awm_t('GESUND.HAUS')); }
+    $hb = awm_pruef_praefix_haus($cfg);
+    if ($hb[0] === 0) { $aus['befunde'][] = array(4, awm_t('HAUSBEREICH.F_TEST') . ' ' . $hb[1]); }
+    $spricht = !empty($cfg['notify']['audio']) || !empty($cfg['notify']['audio2']);
+    $an = $spricht ? ansage_pruefzeile(awm_ansage_pruefblock($cfg), false, awm_ansage_k()) : array(-1, '');
+    if ($an[0] === 0) { $aus['befunde'][] = array(4, sprintf(awm_t('TTS.P_ANSAGE'), $an[1])); }
+    $aus['gut'] = gesund_gut('ABRUF', $alter, $naechste ? sprintf(awm_t('GESUND.NAECHSTE'), date('d.m.Y', (int) strtotime(min($naechste)))) : '');
+    $aus['mqtt'] = empty($cfg['mqtt_enabled']) ? '' : 'udp';
+    $aus['haken'] = empty($cfg['mqtt_enabled']) ? null : awm_mqtt_v2_soll();
+    return $aus;
 }
 }

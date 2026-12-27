@@ -23,6 +23,14 @@ Der Name „AWM“ steht noch im Plugin-Ordner und in den Adressen
 Dateinamen. Sie gelten für jeden Entsorger gleich und bleiben, damit eingerichtete
 Anlagen weiterlaufen.
 
+## Neu in 1.4.51
+
+- **Neu – Zustand im Healthcheck des LoxBerry:** Das Plugin meldet dem LoxBerry selbst, ob es arbeitet. Geprüft wird: minütlicher Lauf, je Kalender Abruf und künftige Termine, Gelbe Tonne München, Sprachausgabe, MQTT-Gateway und Befehlsbrücke. Zu sehen ist das in LoxBerry unter *Healthcheck*.
+- Fehlt in der `general.json` die Angabe, ob das MQTT-Gateway von selbst startet (LoxBerry 3.0), gilt es jetzt wie bei LoxBerry selbst als eingeschaltet. Bisher meldete das Plugin dort zu Unrecht, das Gateway sei aus.
+- Eine beschädigte Einstellungsdatei wird beim Öffnen der Seite aus der Zweitschrift zurückgeholt; der beschädigte Stand bleibt als `awm.json.kaputt` liegen.
+- Wird eine abgebrochene Aktualisierung wiederholt, etwa nach einem Stromausfall, kommen Einstellungen und Daten auf den Stand davor zurück.
+- Springt die Uhr des LoxBerry während einer Aktualisierung zurück, ruht der Hintergrundlauf trotzdem bis zu ihrem Ende. Bisher konnte er mitten in der Aktualisierung anlaufen.
+
 ## Neu in 1.4.50
 
 - **Gelbe Tonne München (ab 01.01.2027):** Die Gelbe Tonne am Haus leert nicht der AWM, sondern je nach Stadtteil KNETTENBRECH + GURDULIC (München-Ost) oder RMG (München-West). Im Reiter *Einstellungen* gibt es dafür den Abschnitt „Gelbe Tonne München“, ab Werk aus. Das Plugin sucht Straße und Hausnummer – aus dem AWM-Link oder aus dem Feld daneben – in den Verzeichnissen beider Firmen und trägt die Termine als Tonne „Wertstoff/Gelb“ in den gewählten Kalender ein. Ansage, MQTT, Loxone und Schaubild behandeln sie wie jede andere Tonne. Steht eine Straße in mehreren Gebieten, zeigt das Plugin sie zur Auswahl an, statt zu raten. Die Anschrift verlässt den LoxBerry dabei nicht: Die Verzeichnisse werden ganz geladen und hier durchsucht.
