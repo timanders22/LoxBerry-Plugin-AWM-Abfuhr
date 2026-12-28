@@ -83,6 +83,7 @@ if ($awm_lock === false) {
 /* 1.4.35 (Regeln/05): fehlende Vorgaben einmal in awm.json schreiben - vor dem ersten Lesen der
  * Konfiguration, nach der Marke oben (waehrend einer Aktualisierung kommt der Lauf nicht hierher). */
 awm_config_vervollstaendigen();
+meld_glocke(null, $awm_p['datadir'], $awm_p['lbhome'] . '/libs/phplib/loxberry_log.php');     // was der Webserver nicht annahm
 
 /* Der Herzschlag wird EINMAL je Lauf hochgezaehlt, vor der Schleife -
  * nicht je Kalender. */
@@ -183,11 +184,11 @@ awm_announce_check();
 awm_renew_check();
 
 /* Merker-Aufraeumen. Die Liste steht hier, damit sie beim naechsten neuen
- * Merker nicht vergessen wird - eine Datei je Tag summiert sich sonst still
- * auf der Ramdisk. */
+ * Merker nicht vergessen wird - eine Datei je Tag summiert sich sonst still. */
 /* Gruppe 18 (1.4.26): dazu die Merker der Vorabend-Ansage mit Anwesenheit (V2) - wartet_<n>_, ankunft_<n>_. */
-foreach (array('announced_', 'announced2_', 'renew_', 'ack_', 'daytype_', 'wartet_', 'ankunft_') as $awm_praefix) {
-    foreach (glob(awm_tmpdir() . '/' . $awm_praefix . '*') ?: array() as $f) {
+foreach (array('announced_', 'announced2_', 'meldet_', 'meldet2_', 'renew_', 'ack_', 'daytype_', 'wartet_', 'ankunft_') as $awm_praefix) {
+    foreach (array_merge(glob(awm_datadir() . '/' . $awm_praefix . '*') ?: array(),
+                         glob(awm_tmpdir() . '/' . $awm_praefix . '*') ?: array()) as $f) {
         // Alle diese Namen enden auf JJJJMMTT (daytype_ zusaetzlich auf .json).
         $name = basename($f);
         if (!preg_match('/(\d{8})(\.json)?$/', $name, $m)) { continue; }
@@ -196,9 +197,9 @@ foreach (array('announced_', 'announced2_', 'renew_', 'ack_', 'daytype_', 'warte
         }
     }
 }
-/* Meldesperren laufen nach einem Tag ab - die Dateien bleiben sonst liegen. */
-foreach (glob(awm_tmpdir() . '/meldung_*') ?: array() as $f) {
-    if (time() - filemtime($f) > 172800) { @unlink($f); }
+/* Tagessperren der Benachrichtigungen; ein Merker mit Kennung gilt weiter. */
+foreach (array_merge(glob(awm_datadir() . '/gemeldet_*') ?: array(), glob(awm_tmpdir() . '/meldung_*') ?: array()) as $f) {
+    if (abs(time() - filemtime($f)) > 172800 && preg_match('/^(1|\d{10})\z/', (string) @file_get_contents($f))) { @unlink($f); }
 }
 
 echo "OK\n";

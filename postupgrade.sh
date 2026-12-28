@@ -196,6 +196,14 @@ fi
 rm -f "/tmp/$PFOLDER"/state_*.json "/tmp/$PFOLDER"/mqtt_sig_*.txt \
       "/tmp/$PFOLDER"/mqtt_letzte_*.json "/tmp/$PFOLDER"/haus_letzte.json 2>/dev/null
 
+# Bis 1.4.51 lagen die Tagesmerker (quittiert, angesagt, gemeldet) im Zwischenordner.
+for f in "/tmp/$PFOLDER"/ack_* "/tmp/$PFOLDER"/announced_* "/tmp/$PFOLDER"/announced2_* \
+         "/tmp/$PFOLDER"/meldet_* "/tmp/$PFOLDER"/meldet2_* "/tmp/$PFOLDER"/meldung_*; do
+    [ -f "$f" ] || continue
+    ziel=$(basename "$f" | sed 's/^meldung_\(.*[a-z]\)\([0-9]\)$/gemeldet_\1_\2/; s/^meldung_/gemeldet_/')
+    mv -n "$f" "$DATDIR/$ziel" 2>/dev/null
+done
+
 # Die Konfiguration traegt das Aktionstoken und die iCal-Adresse mit Strasse
 # und Hausnummer - uninstall/uninstall sagt das selbst. Sie gehoert deshalb
 # auf 0600, wie bei Robonect und MG iSmart. Bis 1.4.6 setzte kein einziges

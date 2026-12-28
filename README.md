@@ -23,6 +23,18 @@ Der Name „AWM“ steht noch im Plugin-Ordner und in den Adressen
 Dateinamen. Sie gelten für jeden Entsorger gleich und bleiben, damit eingerichtete
 Anlagen weiterlaufen.
 
+## Neu in 1.4.52
+
+- **Behoben – Kalenderende zu früh als Fehler gemeldet:** Endet ein Kalender in weniger als 30 Tagen, kam im LoxBerry-Meldebereich täglich eine Fehlermeldung, obwohl das im Dezember der Normalfall ist. Jetzt stuft die Meldung wie der Healthcheck ein: bis eine Woche vor dem letzten Termin ein einmaliger Hinweis, danach täglich eine Warnung und nach dem letzten Termin ein Fehler. Gilt noch ein anderer Kalender, bleibt es wie im Healthcheck bei einer Warnung.
+- **Behoben – kurze Störung beim Entsorger als Fehler gemeldet:** Schon nach drei gescheiterten Abrufen kam eine Fehlermeldung, obwohl die gespeicherten Termine weiter galten. Jetzt kommt eine Warnung, wenn der Abruf einen Tag lang gescheitert ist, wie im Healthcheck. Sind die gespeicherten Termine schon zu alt und gelten nicht mehr, kommt schon nach drei gescheiterten Abrufen ein Fehler (eine Warnung, solange ein anderer Kalender gilt), auch wenn der LoxBerry täglich neu startet. Ein neuer Kalender ohne gespeicherte Termine wird erst nach zehn Fehlversuchen gemeldet.
+- **Behoben – Meldungen nach einem Neustart doppelt:** Das Plugin merkt sich jetzt über einen Neustart des LoxBerry und über ein Update hinweg, was schon gemeldet, angesagt oder quittiert ist. Bisher kam dieselbe Meldung nach jedem Neustart noch einmal, und eine quittierte Tonne wurde am Abholmorgen trotzdem angesagt. Was die vorige Fassung schon gemeldet, angesagt oder quittiert hat, gilt auch nach diesem Update weiter.
+- **Behoben – Jahres-Erneuerung nach einem einzigen Netzfehler als gescheitert gemeldet:** Antwortet die Seite des Entsorgers nicht oder liefert der Link fürs neue Jahr noch keinen Kalender, bleibt das Plugin wie beim noch nicht angebotenen Jahr bis zehn Tage vor dem letzten Termin still. Danach kommt ein einmaliger Hinweis, bei einem Netzfehler erst nach drei Versuchen in Folge. In der letzten Woche und nach dem letzten Termin steht der Grund in der täglichen Meldung zum Kalenderende; bisher kamen dazu jeden Tag zwei Meldungen.
+- **Behoben – Speicherkarte voll:** Ist auf der Speicherkarte kein Platz mehr, kommen die Ansage und die Meldung an SignalBot am Vorabend und am Abholmorgen jetzt trotzdem, und zwar einmal. Bisher blieben sie dann ganz aus.
+- Fehlende Termine der Gelben Tonne sind eine Warnung und ihr nahendes Ende ein Hinweis; bisher kam beides als Fehler.
+- **Benachrichtigungen:** Wird eine Meldung eingeschaltet, während die Störung schon besteht, kommt sie nach der üblichen Wartezeit einmal; bisher blieb sie aus.
+- **Healthcheck bei voller oder gesperrter Speicherkarte:** Lassen sich Daten- oder Konfigurationsordner des Plugins nicht beschreiben, nennt der Healthcheck das jetzt als Warnung.
+- **LoxBerry-Benachrichtigung geht nicht mehr verloren:** Nimmt der Webserver des LoxBerry sie gerade nicht an, etwa kurz nach einem Stromausfall, versucht es das Plugin später erneut. Sie zählt im LoxBerry jetzt als Meldung dieses Plugins; bisher zählte sie als Meldung des Systems. Danach richtet sich, ob der LoxBerry dazu eine E-Mail schickt.
+
 ## Neu in 1.4.51
 
 - **Neu – Zustand im Healthcheck des LoxBerry:** Das Plugin meldet dem LoxBerry selbst, ob es arbeitet. Geprüft wird: minütlicher Lauf, je Kalender Abruf und künftige Termine, Gelbe Tonne München, Sprachausgabe, MQTT-Gateway und Befehlsbrücke. Zu sehen ist das in LoxBerry unter *Healthcheck*.
@@ -710,7 +722,7 @@ scheitert es, erscheint der Rat als Warnung. In WSL nachgestellt
   ausgenommen
 - **Lücken-Erkennung**: streicht der Entsorger einen Termin, ohne einen Ersatz
   zu nennen, wird das angezeigt statt verschwiegen
-- **Warnungen im LoxBerry-Meldebereich** bei ausgelaufenem Kalender, dreimal
+- **Warnungen im LoxBerry-Meldebereich** vor dem Kalenderende, bei einem Tag lang
   gescheitertem Abruf, misslungener Jahres-Erneuerung und wenn die Termine der
   Gelben Tonne fehlen oder auslaufen
 - **Jahres-Erneuerung**: Endet der Kalender in weniger als 30 Tagen, versucht
@@ -871,7 +883,9 @@ künftigen Termin liefert. Seine Termine gelten sofort neben denen des laufenden
 Jahres, umgestellt wird der Link nach dem letzten Termin des alten Jahres. Steht kein Jahr im Link, bleibt er in der Regel gültig,
 und es ist nichts zu erneuern. Misslingt die Erneuerung, steht der Grund bei der Warnung im Reiter
 *Einstellungen*, im Protokoll und – mit dem Haken „Warnungen in den LoxBerry-Meldebereich legen“ – im
-LoxBerry-Meldebereich; das Plugin versucht es alle sechs Stunden weiter. Wer den Link fürs neue Jahr
+LoxBerry-Meldebereich (ein noch nicht angebotenes Jahr und ein Netzfehler erst in den letzten zehn Tagen,
+ab der letzten Woche in der Meldung zum Kalenderende);
+das Plugin versucht es alle sechs Stunden weiter. Wer den Link fürs neue Jahr
 selbst einträgt, wartet damit bis nach dem letzten Termin des laufenden Jahres, sonst fallen dessen
 restliche Termine weg.
 

@@ -714,7 +714,7 @@ function awm_gelb_anstossen($cal = 1)
 function awm_gelb_melden($cal, array $s, $schluessel)
 {
     $c = awm_cal($cal);
-    awm_notify(3, sprintf(awm_t_oder('GELB.MELDUNG', 'Gelbe Tonne im Kalender „%s“: %s'), $c['name'], awm_gelb_text($s)), $schluessel . $cal);
+    awm_notify($schluessel === 'gelbende' ? 6 : 4, sprintf(awm_t_oder('GELB.MELDUNG', 'Gelbe Tonne im Kalender „%s“: %s'), $c['name'], awm_gelb_text($s)), $schluessel . '_' . $cal);
 }
 
 /** Abrufen, wenn faellig (Minutenlauf). Rueckgabe: Stand oder null (aus). */
@@ -798,7 +798,7 @@ function awm_gelb_abrufen($cal = 1)
     awm_log('Gelbe Tonne, Kalender ' . (int) $cal . ': ' . ($s['grund'] === '' ? $s['gebiet'] . ', ' . count($tage) . ' Termine. ' : '') . awm_gelb_text($s));
     if ($endet) {
         awm_gelb_melden($cal, $s, 'gelbende');
-    } elseif (awm_gelb_meldenswert($s)) {
+    } elseif (awm_gelb_meldenswert($s) && !($s['grund'] === 'NETZ' && meld_anlauf())) {
         awm_gelb_melden($cal, $s, 'gelb');
     }
     return $s;

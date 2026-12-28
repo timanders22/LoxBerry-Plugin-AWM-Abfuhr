@@ -46,6 +46,9 @@ define('AWM_SOFORT_ABSTAND', 60);
 define('AWM_RENEW_ABSTAND', 3600);
 define('AWM_ABRUF_ENDE_ABSTAND', 86400);
 
+/** Ohne gespeicherten Stand folgt der naechste Versuch nach einer Minute: Meldung ab dem zehnten Fehlschlag. */
+define('AWM_ABRUF_NIE_AB', 10);
+
 /** Naechster selbsttaetiger Versuch nach einer gescheiterten Jahres-Erneuerung. */
 define('AWM_RENEW_WIEDER', 21600);
 
@@ -1107,19 +1110,34 @@ function awm_log_if_changed($key, $line) {
  * Anders als bei den Python-Plugins braucht es kein Zwischenstueck: dieses
  * Plugin ist selbst PHP. Die Bibliothek wird nur bei Bedarf eingebunden.
  *
- * Dieselbe Meldung wird hoechstens einmal am Tag abgelegt - sonst stuenden
- * bei einem laengeren Ausfall 1440 gleiche Eintraege im Meldebereich.
+ * Dieselbe Meldung wird hoechstens einmal am Tag abgelegt, mit $kennung
+ * dieselbe Lage nur einmal. Der Merker im Datenordner traegt Zeit und
+ * Kennung; ohne Zeit (Vorfassung) gilt die der Datei.
  * ================================================================== */
 
-function awm_notify($schwere, $text, $schluessel = '')
+function awm_notify_merker($schluessel)
+{
+    return awm_datadir() . '/gemeldet_' . preg_replace('/[^a-z0-9_]/i', '', $schluessel);
+}
+
+/** Die Lage ist behoben: die naechste Meldung mit diesem Schluessel gilt als neu. */
+function awm_notify_frei($schluessel)
+{
+    if (!awm_nur_lesen()) { meld_merker_schreiben(awm_notify_merker($schluessel), ''); }
+}
+
+function awm_notify($schwere, $text, $schluessel = '', $kennung = '')
 {
     $cfg = awm_config();
+    $schluessel = $schluessel !== '' ? $schluessel : substr(md5($text), 0, 12);
     if (empty($cfg['melden'])) {
+        awm_notify_frei($schluessel);
         return false;
     }
-    $schluessel = $schluessel !== '' ? $schluessel : substr(md5($text), 0, 12);
-    $flag = awm_tmpdir() . '/meldung_' . preg_replace('/[^a-z0-9_]/i', '', $schluessel);
-    if (is_file($flag) && time() - filemtime($flag) < 86400) {
+    $merker = awm_notify_merker($schluessel);
+    $alt = meld_merker_lesen($merker);
+    list(, $zeit, $lage) = preg_match('/^(\d{10})(.*)\z/s', $alt, $m) ? $m : array('', (int) @filemtime($merker), $alt);
+    if ($alt !== '' && (abs(time() - (int) $zeit) < 86400 || ($kennung !== '' && trim($lage) === trim($kennung)))) {
         return false;
     }
     $p = awm_paths();
@@ -1139,13 +1157,13 @@ function awm_notify($schwere, $text, $schluessel = '')
     /* bis 1.4.27: das erste Laden des SDK laeuft hier im Bereich dieser Funktion, loxberry_system.php setzt dabei $p (Zeile 18). Danach war $p['plugin'] leer,
      * notify_ext() verwarf die Meldung ("Notification: Missing parameters" auf stderr), und im Cron war es immer das erste Laden. */
     $p = awm_paths();
-    notify_ext(array(
+    meld_glocke(array(
         'PACKAGE'  => $p['plugin'],
         'NAME'     => 'Abfuhrkalender',
         'MESSAGE'  => $text,
         'SEVERITY' => (int) $schwere,
-    ));
-    @file_put_contents($flag, '1');
+    ), awm_paths()['datadir']);
+    meld_merker_schreiben($merker, time() . ' ' . $kennung);
     awm_log('Meldung abgelegt (Schwere ' . (int) $schwere . '): ' . $text);
     return true;
 }
@@ -1707,8 +1725,8 @@ function awm_kalenderdateien_umziehen(array $karte)
     if ($bleibt) { return true; }
     $ok = true;
     $zug = array();
-    foreach (array(awm_datadir() => '/^(kalender|gelb)_(\d+)(\.ics|_folge\.ics|_gelb\.ics|\.json)\z/',
-                   awm_tmpdir() => '/^(fetch|meldet2?|announced2?|ankunft|wartet|renew|renew_wartet|renew_hand|renew_stand)_(\d+)((?:_\d+)?(?:\.json)?)\z/')
+    foreach (array(awm_datadir() => '/^(kalender|gelb|gemeldet_[a-z]+|meldet2?|announced2?)_(\d+)(\.ics|_folge\.ics|_gelb\.ics|\.json|_\d+|)\z/',
+                   awm_tmpdir() => '/^(fetch|ankunft|wartet|renew|renew_hand|renew_stand)_(\d+)((?:_\d+)?(?:\.json)?)\z/')
              as $ordner => $muster) {
         foreach (@scandir($ordner) ?: array() as $f) {
             if (!preg_match($muster, $f, $m) || !isset($karte[(int) $m[2]]) || $karte[(int) $m[2]] === (int) $m[2]) {
@@ -1740,6 +1758,12 @@ function awm_fetchstand($cal = 1) {
     if (!is_array($d)) { $d = array(); }
     return $d + array('ok' => 1, 'zeit' => 0, 'grund' => '', 'fehler' => 0,
                       'naechster' => 0);
+}
+
+/** Scheitert der Abruf seit einem Tag? Dieselbe Schwelle fuer Healthcheck und Meldung; gezaehlt werden Versuche. */
+function awm_abruf_gestoert(array $s)
+{
+    return empty($s['ok']) && (int) $s['fehler'] * AWM_WIEDERHOLUNG >= 86400;
 }
 
 /** Kennung einer Kalenderadresse fuer den Abrufstand (C3) - eine Pruefsumme,
@@ -1872,7 +1896,7 @@ function awm_fetch($force = false, $cal = 1) {
             awm_notify(3, sprintf(awm_t_oder('MELDUNG.SCHREIBFEHLER',
                         'Der Abfuhrkalender „%s“ wurde abgerufen, liess sich aber nicht '
                         . 'speichern. Bitte Platz und Rechte im Datenordner pruefen.'),
-                        $c['name']), 'schreib' . $cal);
+                        $c['name']), 'schreib_' . $cal);
             awm_json_schreiben(awm_fetchstand_datei($cal),
                 array('ok' => 0, 'zeit' => (int) $stand0['zeit'], 'grund' => 'Schreibfehler',
                       'fehler' => (int) $stand0['fehler'] + 1,
@@ -1911,18 +1935,22 @@ function awm_fetch($force = false, $cal = 1) {
     if (is_file($f)) {
         awm_log('Kalender ' . $cal . ': Abruf fehlgeschlagen (' . $grund . ') - nutze letzten gespeicherten Stand, naechster Versuch in '
                 . (int) (AWM_WIEDERHOLUNG / 60) . ' Minuten');
-        if ($fehlerzahl >= 3) {
-            awm_notify(3, sprintf(awm_t_oder('MELDUNG.ABRUF_WIEDERHOLT',
+        $fremd = awm_daten_fremde_adresse($cal);
+        $zu_alt = awm_daten_zu_alt($cal, (int) ((time() - filemtime($f)) / 3600), $cfg);
+        if (awm_abruf_gestoert(awm_fetchstand($cal)) || ($fehlerzahl >= 3 && ($fremd || $zu_alt))) {
+            awm_notify(awm_melde_stufe($cal, $zu_alt && !$fremd ? 3 : 4), sprintf(awm_t_oder('MELDUNG.ABRUF_WIEDERHOLT',
                         'Der Abfuhrkalender "%s" laesst sich seit %d Versuchen nicht '
                         . 'abrufen: %s Die Termine stammen aus dem gespeicherten Stand.'),
-                        $c['name'], $fehlerzahl, $grund), 'fetch' . $cal);
+                        $c['name'], $fehlerzahl, $grund), 'fetch_' . $cal);
         }
         return array(1, 'cache-fallback');
     }
     awm_log('Kalender ' . $cal . ': Abruf FEHLGESCHLAGEN und kein Stand gespeichert - ' . $grund);
-    awm_notify(3, sprintf(awm_t_oder('MELDUNG.ABRUF_NIE',
+    if ($fehlerzahl >= AWM_ABRUF_NIE_AB) {
+        awm_notify(4, sprintf(awm_t_oder('MELDUNG.ABRUF_NIE',
                 'Der Abfuhrkalender "%s" konnte noch nie abgerufen werden: %s'),
-                $c['name'], $grund), 'fetch' . $cal);
+                $c['name'], $grund), 'fetch_' . $cal);
+    }
     return array(0, 'FEHLGESCHLAGEN');
 }
 
@@ -2468,6 +2496,27 @@ function awm_loxzeit($ymd)
     return max(0, $ts - AWM_LOXEPOCHE);
 }
 
+/** Stufe des Kalenderendes fuer Healthcheck und Meldung: 6 bis eine Woche davor, dann 4, danach 3. */
+function awm_ende_stufe($letzter)
+{
+    if ((string) $letzter === '') { return 4; }
+    $rest = awm_tagnummer((string) $letzter) - awm_tagnummer(date('Ymd'));
+    return $rest < 0 ? 3 : ($rest < 7 ? 4 : 6);
+}
+
+/** Stufe fuer die Meldung wie in awm_gesund_lage(): Solange ein anderer Kalender gilt, hoechstens eine Warnung. */
+function awm_melde_stufe($cal, $stufe)
+{
+    if ($stufe !== 3) { return $stufe; }
+    foreach (awm_cals() as $n => $c) {
+        if ($n === (int) $cal) { continue; }
+        $st = gesund_json(awm_tmpdir() . '/state_' . $n . '.json');
+        $b = awm_gesund_kalender($n, $c, is_array($st) ? $st : array(), awm_config());
+        if ($b === null || $b[0] !== 3) { return 4; }
+    }
+    return 3;
+}
+
 /** Kompletter Zustand eines Kalenders (mit Cache 10 min). */
 function awm_state($force = false, $cal = 1) {
     $cfg = awm_config();
@@ -2648,7 +2697,10 @@ function awm_state($force = false, $cal = 1) {
             $ke_c = awm_cal($cal);
             $ke_text = trim($ke_text . ' ' . ($ke_c !== null ? awm_renew_hinweis($cal, $ke_c['url']) : ''));
         }
-        awm_notify(3, $ke_text, 'jahr' . $cal);
+        $stufe = awm_melde_stufe($cal, awm_ende_stufe($ende));
+        awm_notify($stufe, $ke_text, 'jahr_' . $cal, $stufe === 6 ? 'bald' : '');
+    } elseif ($st['ok']) {
+        awm_notify_frei('jahr_' . $cal);
     }
     return $st;
 }
@@ -2936,12 +2988,12 @@ function awm_ptest_active() {
  * Beide Merkernamen enden auf JJJJMMTT und beginnen mit ack_ - das Aufraeumen in cron.php nimmt sie mit.
  */
 function awm_ack_datei() {
-    return awm_tmpdir() . '/ack_' . date('Ymd');
+    return awm_datadir() . '/ack_' . date('Ymd');
 }
 
 /** Merker der Vorabend-Quittierung fuer den Abholtag $ymd (JJJJMMTT). */
 function awm_ack_vorabend_datei($ymd) {
-    return awm_tmpdir() . '/ack_vorabend_' . preg_replace('/[^0-9]/', '', (string) $ymd);
+    return awm_datadir() . '/ack_vorabend_' . preg_replace('/[^0-9]/', '', (string) $ymd);
 }
 
 /** Ende des Abholmorgens heute: Fenster der zweiten Ansage (time2, ab Werk 06:30) plus 10 Minuten. */
@@ -2998,15 +3050,13 @@ function awm_ack_setzen() {
 
 /**
  * Den Tagesmerker einer Ansage setzen - erst der Merker, dann die Ansage (C6).
- *
- * Bis 1.4.14 wurde das Schreiben nicht ausgewertet: liess sich der Merker
- * nicht anlegen (/tmp voll, falscher Eigentuemer), sprach das Haus im
- * Zehn-Minuten-Fenster jede Minute erneut. Jetzt schweigt es (fail closed)
- * und meldet das hoechstens einmal je Stunde.
+ * Liegt er schon, ist sie gesprochen; laesst er sich nirgends anlegen,
+ * schweigt das Haus und meldet das hoechstens einmal je Stunde.
  */
 function awm_ansage_merker($flag)
 {
-    if (@file_put_contents($flag, '1') === 1) { return true; }
+    if (meld_merker_lesen($flag) !== '') { return false; }
+    if (meld_merker_schreiben($flag, '1') !== '') { return true; }
     awm_log_if_changed('ansage_merker', 'Ansage ausgelassen: der Tagesmerker ' . $flag
         . ' liess sich nicht schreiben (' . date('Y-m-d H') . ' Uhr).');
     return false;
@@ -4535,16 +4585,16 @@ function awm_meld_pruefen($jetzt = null)
         if (empty($c['ansage'])) { continue; }     // F5: ein abgewaehlter Kalender wird nicht gemeldet
         if (meld_anlass_an($b, 'vorabend')) {
             $when = preg_match('/^\d{1,2}:\d{2}$/', (string) $cfg['notify']['time']) ? $cfg['notify']['time'] : '18:00';
-            $flag = awm_tmpdir() . '/meldet_' . $n . '_' . $tag;
-            if ($imFenster($when) && !is_file($flag) && awm_ansage_merker($flag)) {
+            $flag = awm_datadir() . '/meldet_' . $n . '_' . $tag;
+            if ($imFenster($when) && awm_ansage_merker($flag)) {
                 $text = awm_announce_text(null, $n);
                 if ($text !== '') { $l[] = array('schluessel' => 'vorabend|' . $n, 'anlass' => 'vorabend', 'text' => $text); }
             }
         }
         if (meld_anlass_an($b, 'morgen')) {
             $when2 = preg_match('/^\d{1,2}:\d{2}$/', (string) $cfg['notify']['time2']) ? $cfg['notify']['time2'] : '06:30';
-            $flag2 = awm_tmpdir() . '/meldet2_' . $n . '_' . $tag;
-            if ($imFenster($when2) && !is_file($flag2) && awm_ansage_merker($flag2) && !awm_ack_active()) {
+            $flag2 = awm_datadir() . '/meldet2_' . $n . '_' . $tag;
+            if ($imFenster($when2) && awm_ansage_merker($flag2) && !awm_ack_active()) {
                 $text = awm_announce_text2(null, $n);
                 if ($text !== '') { $l[] = array('schluessel' => 'morgen|' . $n, 'anlass' => 'morgen', 'text' => $text); }
             }
@@ -4595,7 +4645,7 @@ function awm_announce_check() {
 
         // 1. Vorabend
         $when = preg_match('/^\d{1,2}:\d{2}$/', (string) $cfg['notify']['time']) ? $cfg['notify']['time'] : '18:00';
-        $flag = awm_tmpdir() . '/announced_' . $n . '_' . date('Ymd');
+        $flag = awm_datadir() . '/announced_' . $n . '_' . date('Ymd');
         /* Gruppe 18 (1.4.26; Entscheidung Abfuhrkalender 4, Entwurf 2.7, E15): mit "Vorabend-Ansage erst, wenn jemand
          * zu Hause ist" (anwesenheit_ein, ab Werk aus) entscheidet awm_v2_vorabend() vor dem Tagesmerker: sprechen,
          * warten (Merker wartet_<n>_<Datum>, auch nach dem 10-Minuten-Fenster, laengstens bis 21:30) oder entfallen.
@@ -4603,7 +4653,7 @@ function awm_announce_check() {
          * Abholmorgen, nie "Ansage jetzt". Ohne Haken ist der Ablauf wortgleich wie bis 1.4.25 (ein liegender
          * wartet-Merker spricht dann sofort). Morgen nichts faellig: wie bisher, ohne Broker-Sitzung. */
         $wart = awm_v2_datei('wartet', $n);
-        if (($imFenster($when) || is_file($wart)) && !is_file($flag)) {
+        if (($imFenster($when) || is_file($wart)) && meld_merker_lesen($flag) === '') {
             $text = awm_announce_text($st, $n);
             $los = true;
             if ($text !== '' && !empty($cfg['anwesenheit_ein'])) {
@@ -4625,8 +4675,8 @@ function awm_announce_check() {
             continue;
         }
         $when2 = preg_match('/^\d{1,2}:\d{2}$/', (string) $cfg['notify']['time2']) ? $cfg['notify']['time2'] : '06:30';
-        $flag2 = awm_tmpdir() . '/announced2_' . $n . '_' . date('Ymd');
-        if ($imFenster($when2) && !is_file($flag2) && awm_ansage_merker($flag2)) {
+        $flag2 = awm_datadir() . '/announced2_' . $n . '_' . date('Ymd');
+        if ($imFenster($when2) && awm_ansage_merker($flag2)) {
             if (awm_ack_active()) {
                 awm_log('Morgen-Ansage entfaellt: bereits quittiert (heute oder am Vorabend).');
                 continue;
@@ -4885,17 +4935,17 @@ function awm_renew_wartet_bis($serien, $ics, $heute)
     return $letzter;
 }
 
-/** Letzter Versuch der Jahres-Erneuerung: ok, zeit, grund (Schluessel RENEW_G_...), adresse (Kennung). */
+/** Letzter Versuch der Jahres-Erneuerung: ok, zeit, grund (Schluessel RENEW_G_...), adresse (Kennung), netz (Netzfehler in Folge). */
 function awm_renew_stand($cal = 1)
 {
     $d = json_decode((string) @file_get_contents(awm_tmpdir() . '/renew_stand_' . (int) $cal . '.json'), true);
-    return (is_array($d) ? $d : array()) + array('ok' => 0, 'zeit' => 0, 'grund' => '', 'adresse' => '');
+    return (is_array($d) ? $d : array()) + array('ok' => 0, 'zeit' => 0, 'grund' => '', 'adresse' => '', 'netz' => 0);
 }
 
-function awm_renew_merken($cal, $url, $ok, $grund = '')
+function awm_renew_merken($cal, $url, $ok, $grund = '', $netz = 0)
 {
     awm_json_schreiben(awm_tmpdir() . '/renew_stand_' . (int) $cal . '.json',
-        array('ok' => $ok, 'zeit' => time(), 'grund' => $grund, 'adresse' => awm_adresse_kennung($url)));
+        array('ok' => $ok, 'zeit' => time(), 'grund' => $grund, 'adresse' => awm_adresse_kennung($url), 'netz' => (int) $netz));
 }
 
 /** Satz zur Jahres-Erneuerung fuer die Warnung zum Kalenderende, mit dem Grund des letzten Fehlschlags. */
@@ -4943,7 +4993,9 @@ function awm_renew($cal = 1, &$wartet = null) {
     }
     awm_log('Jahres-Erneuerung Kalender ' . $cal . ': Strategie "' . $s['name'] . '"');
 
-    awm_renew_merken($cal, $c['url'], 0);
+    $stand = awm_renew_stand($cal);
+    $netz = $stand['adresse'] === awm_adresse_kennung($c['url']) ? (int) $stand['netz'] : 0;
+    awm_renew_merken($cal, $c['url'], 0, '', $netz);
     $neu = '';
     $ics = '';
     $kandidaten = $s['kand'] !== '' ? call_user_func($s['kand'], $c['url']) : array();
@@ -4963,17 +5015,21 @@ function awm_renew($cal = 1, &$wartet = null) {
     }
     $alt_serien = awm_series_datei(awm_icsfile($cal), $cal);
     if ($neu === '' || $ics === '') {
-        awm_renew_merken($cal, $c['url'], 0, $grund);
+        $netz = $grund === 'NETZ' ? $netz + 1 : 0;
+        awm_renew_merken($cal, $c['url'], 0, $grund, $netz);
         $satz = awm_t('MELD.RENEW_G_' . $grund);
         awm_log('Jahres-Erneuerung Kalender ' . $cal . ': FEHLGESCHLAGEN - ' . $satz);
-        /* Gemeldet wird erst, wenn es draengt: das neue Jahr steht oft erst kurz vor dem Jahreswechsel bereit. */
+        /* Gemeldet wird erst, wenn es draengt: das neue Jahr steht oft erst kurz vor dem Jahreswechsel bereit.
+         * Ab der letzten Woche nennt die taegliche Warnung zum Kalenderende den Grund (awm_renew_hinweis()). */
         $ende = awm_datei_ende(awm_icsfile($cal), $cal);
         $ruhig = (awm_folge_gilt($cal) && awm_datei_ende(awm_folgedatei($cal), $cal) > $ende && $ende >= date('Ymd', strtotime('-7 days')))
-            || ($grund === 'JAHR' && $ende > date('Ymd', strtotime('+10 days')));
-        if (!$ruhig) {
-            awm_notify(3, sprintf(awm_t_oder('MELDUNG.RENEW_FEHL',
+            || (in_array($grund, array('JAHR', 'KALENDER', 'NETZ'), true) && $ende > date('Ymd', strtotime('+10 days')))
+            || ($grund === 'NETZ' && $netz < 3);
+        $stufe = awm_ende_stufe($ende);
+        if (!$ruhig && ($stufe === 6 || (string) $ende === '')) {
+            awm_notify($stufe, sprintf(awm_t_oder('MELDUNG.RENEW_FEHL',
                     'Die automatische Jahres-Erneuerung des Abfuhrkalenders "%s" ist fehlgeschlagen: %s'),
-                    $c['name'], $satz) . (empty(awm_config()['autorenew']) ? '' : ' ' . awm_t('MELDUNG.RENEW_WEITER')), 'renew' . $cal);
+                    $c['name'], $satz) . (empty(awm_config()['autorenew']) ? '' : ' ' . awm_t('MELDUNG.RENEW_WEITER')), 'renew_' . $cal, $stufe === 6 ? $grund . ' ' . $ende : '');
         }
         return false;
     }
@@ -4994,15 +5050,11 @@ function awm_renew($cal = 1, &$wartet = null) {
         $wartet = $bis;
         awm_log('Jahres-Erneuerung Kalender ' . $cal . ': Folgejahr gefunden und eingetragen; der Link wird nach dem '
               . 'letzten Termin ' . $bis . ' umgestellt.');
-        $merker = awm_tmpdir() . '/renew_wartet_' . (int) $cal . '_' . $bis;
-        if (!is_file($merker)) {
-            @file_put_contents($merker, '1');
-            awm_notify(6, sprintf(awm_t_oder('MELDUNG.RENEW_WARTET',
-                        'Der Folgejahr-Kalender fuer "%s" ist gefunden, seine Termine gelten schon. Der Link wird nach '
-                        . 'dem letzten Termin des laufenden Jahres am %s umgestellt.'),
-                        $c['name'], substr($bis, 6, 2) . '.' . substr($bis, 4, 2) . '.' . substr($bis, 0, 4)),
-                        'renewwarte' . $cal);
-        }
+        awm_notify(6, sprintf(awm_t_oder('MELDUNG.RENEW_WARTET',
+                    'Der Folgejahr-Kalender fuer "%s" ist gefunden, seine Termine gelten schon. Der Link wird nach '
+                    . 'dem letzten Termin des laufenden Jahres am %s umgestellt.'),
+                    $c['name'], substr($bis, 6, 2) . '.' . substr($bis, 4, 2) . '.' . substr($bis, 0, 4)),
+                    'renewwarte_' . $cal, $bis);
         return false;
     }
 
@@ -5085,7 +5137,7 @@ function awm_renew($cal = 1, &$wartet = null) {
     awm_log('Jahres-Erneuerung: neuer Link fuer Kalender ' . $cal . ' gespeichert');
     awm_notify(6, sprintf(awm_t_oder('MELDUNG.RENEW_OK',
                 'Der Abfuhrkalender "%s" wurde automatisch auf das Folgejahr umgestellt. '
-                . 'Die Termine sind wieder aktuell.'), $c['name']), 'renewok' . $cal);
+                . 'Die Termine sind wieder aktuell.'), $c['name']), 'renewok_' . $cal);
     return true;
 }
 
@@ -6665,7 +6717,7 @@ function awm_v2_vorabend($n, $c, $when)
 {
     $wart = awm_v2_datei('wartet', $n);
     $ank = awm_v2_datei('ankunft', $n);
-    $flag = awm_tmpdir() . '/announced_' . (int) $n . '_' . date('Ymd');
+    $flag = awm_datadir() . '/announced_' . (int) $n . '_' . date('Ymd');
     $name = is_array($c) && isset($c['name']) ? (string) $c['name'] : (string) $n;
     $wartet = is_file($wart);
     if ($wartet) {
@@ -6717,7 +6769,7 @@ function awm_v2_entfaellt($n, $flag, $zeile)
 {
     @unlink(awm_v2_datei('wartet', $n));
     @unlink(awm_v2_datei('ankunft', $n));
-    @file_put_contents($flag, '1');
+    meld_merker_schreiben($flag, '1');
     awm_log($zeile);
 }
 
@@ -6726,7 +6778,7 @@ function awm_v2_beenden($grund)
 {
     foreach (glob(awm_tmpdir() . '/wartet_*_' . date('Ymd')) ?: array() as $f) {
         if (!preg_match('/wartet_(\d+)_\d{8}$/', $f, $m)) { continue; }
-        awm_v2_entfaellt((int) $m[1], awm_tmpdir() . '/announced_' . (int) $m[1] . '_' . date('Ymd'),
+        awm_v2_entfaellt((int) $m[1], awm_datadir() . '/announced_' . (int) $m[1] . '_' . date('Ymd'),
             'Vorabend-Ansage entfallen (Kalender ' . (int) $m[1] . '): ' . $grund . '.');
     }
 }
@@ -8071,8 +8123,8 @@ if (!function_exists('awm_meld_block')) {
  *
  * Auftrag des Hausherrn 23.11.2026, Entscheidungen 23./24.11.2026: dieselben Anlaesse wie die Ansage, eigener Haken je
  * Anlass, ab Werk aus; Sperre, Bremse und Versand im Modul. Die Erkennung laeuft auch ohne Ausgabeart, wenn eine Meldung
- * eingeschaltet ist (awm_meld_aktiv()), und legt einen Anlass hin, wenn Ansage ODER Meldung ihn will
- * (awm_meld_will()); der Sender trennt die Wege wieder (awm_meld_nur_ansage()).
+ * eingeschaltet ist (awm_meld_aktiv()), und legt einen Anlass hin, wenn Ansage ODER Meldung ihn will;
+ * der Sender trennt die Wege wieder.
  */
 
 /** Die meldbaren Anlaesse: Name => Beschriftung (dieselben wie die Ansage). */
@@ -8119,30 +8171,10 @@ function awm_meld_aktiv($cfg = null)
     return meld_irgendein_an(awm_meld_block($cfg));
 }
 
-/** Will die Ansage ODER die Meldung diesen Anlass? */
-function awm_meld_will($a, $cfg = null)
-{
-    if ($cfg === null) { $cfg = awm_config(); }
-    return awm_ansage_anlass_sprache($a, $cfg) || meld_anlass_an(awm_meld_block($cfg), (string) $a);
-}
-
 /** Der Kontext des Moduls: Datenordner (data/plugins/<ordner>, daraus der Absender) und Texte - wie bei der Ansage. */
 function awm_meld_k()
 {
     return (function () { $p = awm_paths(); return array('plugin' => (string) $p['plugin'], 'ordner' => @is_dir($p['datadir']) ? $p['datadir'] : awm_tmpdir()) + awm_ansage_k(); })();
-}
-
-/** Fuer die Ansage nur Eintraege, deren Ansage-Haken gesetzt ist; ein Eintrag ohne bekannten Anlass bleibt wie bisher. */
-function awm_meld_nur_ansage(array $l, $cfg = null)
-{
-    if ($cfg === null) { $cfg = awm_config(); }
-    $anl = awm_meld_anlaesse();
-    $aus = array();
-    foreach ($l as $e) {
-        if (is_array($e) && array_key_exists(meld_anlass_von($e), $anl) && !awm_ansage_anlass_sprache(meld_anlass_von($e), $cfg)) { continue; }
-        $aus[] = $e;
-    }
-    return $aus;
 }
 
 /** Die Eintraege an SignalBot melden. Protokoll: eine Zeile, wenn gesendet oder gescheitert (nie der Text). */
@@ -8201,13 +8233,12 @@ function awm_gesund_kalender($n, array $c, array $st, array $cfg)
         return $lief >= 0 && $lief <= 3600 ? array(6, gesund_t('HOCHFAHREN', gesund_dauer($lief), $satz)) : array(3, $satz);
     }
     if (!empty($st['warnung']) && $st['letzter'] !== '') {
-        $rest = awm_tagnummer($st['letzter']) - awm_tagnummer(date('Ymd'));
-        $tag = date('d.m.Y', (int) strtotime($st['letzter']));
-        return $rest < 0 ? array(3, sprintf(awm_t('GESUND.ZU_ENDE'), $c['name'], $tag))
-            : array($rest < 7 ? 4 : 6, sprintf(awm_t('GESUND.ENDET'), $c['name'], $tag));
+        $stufe = awm_ende_stufe($st['letzter']);
+        return array($stufe, sprintf(awm_t($stufe === 3 ? 'GESUND.ZU_ENDE' : 'GESUND.ENDET'), $c['name'],
+            date('d.m.Y', (int) strtotime($st['letzter']))));
     }
     $s = awm_fetchstand($n);
-    if ($c['url'] !== '' && empty($s['ok']) && (int) $s['fehler'] * AWM_WIEDERHOLUNG >= 86400) {
+    if ($c['url'] !== '' && awm_abruf_gestoert($s)) {
         return array(4, sprintf(awm_t('GESUND.ABRUF'), $c['name'], (int) $s['fehler']));
     }
     return null;
